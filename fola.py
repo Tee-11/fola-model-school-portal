@@ -76,6 +76,11 @@ supabase = create_client(
 )
 
 
+ALLOWED_NOTE_EXTENSIONS = {
+    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "xlsm", "ods", "csv", "txt"
+}
+
+
 ALLOWED_RESULT_EXTENSIONS = {
     "pdf",
     "xlsx",
@@ -162,6 +167,16 @@ def init_db():
                 department TEXT NOT NULL,
                 term TEXT NOT NULL
             )
+        """)
+
+        cur.execute("""
+            ALTER TABLE subjects ADD COLUMN IF NOT EXISTS note_path TEXT
+        """)
+        cur.execute("""
+            ALTER TABLE subjects ADD COLUMN IF NOT EXISTS note_filename TEXT
+        """)
+        cur.execute("""
+            ALTER TABLE subjects ALTER COLUMN subject_link DROP NOT NULL
         """)
 
         cur.execute("""
@@ -1228,6 +1243,48 @@ def subjects():
         term=term,
         terms=TERMS
     )
+
+
+@app.route("/note/<int:subject_id>")
+@student_required
+def view_note(subject_id):
+    class_name = session.get("class_name")
+    department = session.get("department")
+    if is_primary_class(class_name):
+        department = "Primary"
+    elif is_junior_class(class_name):
+        department = "General"
+
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT note_path, note_filename
+            FROM subjects
+            WHERE id = %s AND class_name = %s AND department = %s
+            LIMIT 1
+            """,
+            (subject_id, class_name, department)
+        )
+        subject = cur.fetchone()
+    finally:
+        conn.close()
+
+    if not subject or not subject.get("note_path"):
+        return ("Note not found.", 404)
+    try:
+        data = download_from_storage(subject["note_path"])
+        filename = subject.get("note_filename") or "school-note"
+        return send_file(
+            io.BytesIO(data),
+            mimetype=guess_type(filename)[0] or "application/octet-stream",
+            as_attachment=False,
+            download_name=filename
+        )
+    except Exception as e:
+        print("VIEW NOTE ERROR:", repr(e))
+        return ("Could not open this note. Please try again later.", 500)
 
 
 @app.route("/results")
@@ -2627,139 +2684,73 @@ def delete_teacher():
 )
 @admin_required
 def add_subject():
+    subject_name = request.form.get("subject_name", "").strip()
+    subject_link = request.form.get("subject_link", "").strip() or None
+    uploaded_file = request.files.get("note_file")
+    class_name = request.form.get("class_name", "").strip().upper()
+    department = request.form.get("department", "").strip()
+    term = request.form.get("term", "").strip()
 
-    subject_name = request.form.get(
-        "subject_name",
-        ""
-    ).strip()
-
-    subject_link = request.form.get(
-        "subject_link",
-        ""
-    ).strip()
-
-    class_name = request.form.get(
-        "class_name",
-        ""
-    ).strip().upper()
-
-    department = request.form.get(
-        "department",
-        ""
-    ).strip()
-
-    term = request.form.get(
-        "term",
-        ""
-    ).strip()
-
-    if (
-        not subject_name
-        or not subject_link
-        or not class_name
-        or not term
-    ):
-
-        flash(
-            "Please fill all subject fields."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
+    has_file = bool(uploaded_file and uploaded_file.filename)
+    if not subject_name or not class_name or not term or (not subject_link and not has_file):
+        flash("Enter the subject details and provide either an E-note link or a note file.")
+        return redirect(url_for("admin", section="subjects"))
     if class_name not in CLASSES:
-
-        flash(
-            "Invalid class."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
+        flash("Invalid class.")
+        return redirect(url_for("admin", section="subjects"))
     if term not in TERMS:
-
-        flash(
-            "Invalid term."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
+        flash("Invalid term.")
+        return redirect(url_for("admin", section="subjects"))
     if is_primary_class(class_name):
-
         department = "Primary"
-
     elif is_junior_class(class_name):
-
         department = "General"
-
     elif department not in DEPARTMENTS:
+        flash("Select a valid department.")
+        return redirect(url_for("admin", section="subjects"))
 
-
-        flash(
-            "Select a valid department."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
+    note_path = None
+    note_filename = None
+    file_bytes = None
+    content_type = None
+    if has_file:
+        original_name = secure_filename(uploaded_file.filename)
+        extension = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else ""
+        if extension not in ALLOWED_NOTE_EXTENSIONS:
+            flash("Unsupported note file. Use PDF, Word, PowerPoint, Excel, ODS, CSV or TXT.")
+            return redirect(url_for("admin", section="subjects"))
+        file_bytes = uploaded_file.read()
+        if not file_bytes:
+            flash("The selected note file is empty.")
+            return redirect(url_for("admin", section="subjects"))
+        note_filename = original_name
+        note_path = f"notes/{uuid.uuid4().hex}.{extension}"
+        content_type = guess_type(original_name)[0] or "application/octet-stream"
 
     conn = get_db()
-
     try:
-
         cur = conn.cursor()
-
+        if has_file:
+            upload_to_storage(note_path, file_bytes, content_type)
         cur.execute(
             """
             INSERT INTO subjects
-                (
-                    subject_name,
-                    subject_link,
-                    class_name,
-                    department,
-                    term
-                )
-            VALUES
-                (%s, %s, %s, %s, %s)
+                (subject_name, subject_link, class_name, department, term, note_path, note_filename)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             """,
-            (
-                subject_name,
-                subject_link,
-                class_name,
-                department,
-                term
-            )
+            (subject_name, subject_link, class_name, department, term, note_path, note_filename)
         )
-
         conn.commit()
-
-        flash(
-            "Subject/e-note added successfully."
-        )
-
+        flash("Subject/e-note added successfully.")
     except Exception as e:
-
         conn.rollback()
-
-        print(
-            "ADD SUBJECT ERROR:",
-            repr(e)
-        )
-
-        flash(
-            "Could not add subject."
-        )
-
+        if note_path:
+            delete_from_storage(note_path)
+        print("ADD SUBJECT ERROR:", repr(e))
+        flash("Could not add subject. Please check the details and try again.")
     finally:
         conn.close()
-
-    return redirect(
-        url_for("admin")
-    )
+    return redirect(url_for("admin", section="subjects"))
 
 
 @app.route(
@@ -2768,49 +2759,28 @@ def add_subject():
 )
 @admin_required
 def delete_subject(subject_id):
-
     conn = get_db()
-
+    note_path = None
     try:
-
         cur = conn.cursor()
-
-        cur.execute(
-            """
-            DELETE FROM subjects
-            WHERE id = %s
-            """,
-            (subject_id,)
-        )
-
+        cur.execute("SELECT note_path FROM subjects WHERE id = %s", (subject_id,))
+        subject = cur.fetchone()
+        if not subject:
+            flash("Subject not found.")
+            return redirect(url_for("admin", section="subjects"))
+        note_path = subject.get("note_path")
+        cur.execute("DELETE FROM subjects WHERE id = %s", (subject_id,))
         conn.commit()
-
-        flash(
-            "Subject deleted successfully."
-        )
-
+        if note_path:
+            delete_from_storage(note_path)
+        flash("Subject deleted successfully.")
     except Exception as e:
-
         conn.rollback()
-
-        print(
-            "DELETE SUBJECT ERROR:",
-            repr(e)
-        )
-
-        flash(
-            "Could not delete subject."
-        )
-
+        print("DELETE SUBJECT ERROR:", repr(e))
+        flash("Could not delete subject.")
     finally:
         conn.close()
-
-    return redirect(
-        url_for(
-            "admin",
-            section="subjects"
-        )
-    )
+    return redirect(url_for("admin", section="subjects"))
 
 
 @app.route(
