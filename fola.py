@@ -347,6 +347,17 @@ def teacher_required(view):
 
     return wrapped_view
 
+def student_or_teacher_required(view):
+    @wraps(view)
+    def wrapped_view(*args, **kwargs):
+        if not session.get("student_id") and not session.get("teacher_id"):
+            flash("Please log in to open this note.")
+            return redirect(url_for("login"))
+
+        return view(*args, **kwargs)
+
+    return wrapped_view
+
 def find_admin(name, password):
     entered_name = normalize_name(name)
 
@@ -1246,42 +1257,60 @@ def subjects():
 
 
 @app.route("/note/<int:subject_id>")
-@student_required
+@student_or_teacher_required
 def view_note(subject_id):
-    class_name = session.get("class_name")
-    department = session.get("department")
-    if is_primary_class(class_name):
-        department = "Primary"
-    elif is_junior_class(class_name):
-        department = "General"
-
     conn = get_db()
     try:
         cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT note_path, note_filename
-            FROM subjects
-            WHERE id = %s AND class_name = %s AND department = %s
-            LIMIT 1
-            """,
-            (subject_id, class_name, department)
-        )
+
+        if session.get("student_id"):
+            class_name = session.get("class_name")
+            department = session.get("department")
+            if is_primary_class(class_name):
+                department = "Primary"
+            elif is_junior_class(class_name):
+                department = "General"
+
+            cur.execute(
+                """
+                SELECT note_path, note_filename
+                FROM subjects
+                WHERE id = %s
+                  AND class_name = %s
+                  AND department = %s
+                LIMIT 1
+                """,
+                (subject_id, class_name, department)
+            )
+        else:
+            cur.execute(
+                """
+                SELECT note_path, note_filename
+                FROM subjects
+                WHERE id = %s
+                LIMIT 1
+                """,
+                (subject_id,)
+            )
+
         subject = cur.fetchone()
     finally:
         conn.close()
 
     if not subject or not subject.get("note_path"):
         return ("Note not found.", 404)
+
     try:
         data = download_from_storage(subject["note_path"])
         filename = subject.get("note_filename") or "school-note"
-        return send_file(
+        response = send_file(
             io.BytesIO(data),
             mimetype=guess_type(filename)[0] or "application/octet-stream",
             as_attachment=False,
             download_name=filename
         )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
     except Exception as e:
         print("VIEW NOTE ERROR:", repr(e))
         return ("Could not open this note. Please try again later.", 500)
