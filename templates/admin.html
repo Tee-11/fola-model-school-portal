@@ -457,6 +457,7 @@
                                 <th>Class</th>
                                 <th>Department</th>
                                 <th>Term</th>
+                                <th>E-note</th>
                                 <th>Action</th>
                             </tr>
                         </thead>
@@ -474,6 +475,16 @@
                                     <td>{{ subject.department }}</td>
 
                                     <td>{{ subject.term }}</td>
+
+                                    <td>
+                                        {% if subject.note_path %}
+                                            Uploaded: {{ subject.note_filename or "Note file" }}
+                                        {% elif subject.subject_link %}
+                                            Link available
+                                        {% else %}
+                                            No note
+                                        {% endif %}
+                                    </td>
 
                                     <td>
                                         <form
@@ -925,7 +936,7 @@
 
             <h2>Add Subject / E-Note</h2>
 
-            <form method="POST" action="{{ url_for('add_subject') }}">
+            <form method="POST" action="{{ url_for('add_subject') }}" enctype="multipart/form-data">
 
                 <label>Subject Name</label>
 
@@ -936,14 +947,25 @@
                     required
                 >
 
-                <label>E-Note Link</label>
+                <label>E-Note Link (optional)</label>
 
                 <input
                     type="url"
                     name="subject_link"
                     placeholder="https://example.com/your-note"
-                    required
                 >
+
+                <p class="hint">Or upload a note file instead of using a link.</p>
+
+                <label>Upload Note File (optional)</label>
+
+                <input
+                    type="file"
+                    name="note_file"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.xlsm,.ods,.csv,.txt"
+                >
+
+                <p class="hint">Supported: PDF, Word, PowerPoint, Excel, ODS, CSV and TXT. Maximum file size: 25 MB.</p>
 
                 <label>Class</label>
 
