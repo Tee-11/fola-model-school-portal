@@ -296,14 +296,19 @@
                                 {{ subject.subject_name }}
                             </div>
 
-                            <a
-                                href="{{ subject.subject_link }}"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                class="open-note"
-                            >
-                                Open E-note
-                            </a>
+                            {% if subject.note_path %}
+                                <a href="{{ url_for('view_note', subject_id=subject.id) }}"
+                                   target="_blank" rel="noopener noreferrer" class="open-note">
+                                    Open E-note
+                                </a>
+                            {% elif subject.subject_link %}
+                                <a href="{{ subject.subject_link }}"
+                                   target="_blank" rel="noopener noreferrer" class="open-note">
+                                    Open E-note
+                                </a>
+                            {% else %}
+                                <span>No note available</span>
+                            {% endif %}
 
                         </div>
 
