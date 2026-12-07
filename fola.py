@@ -1256,13 +1256,10 @@ def subjects():
     )
 
 
-@app.route("/note/<int:subject_id>")
-@student_or_teacher_required
-def view_note(subject_id):
+def get_note_for_viewer(subject_id):
     conn = get_db()
     try:
         cur = conn.cursor()
-
         if session.get("student_id"):
             class_name = session.get("class_name")
             department = session.get("department")
@@ -1270,14 +1267,11 @@ def view_note(subject_id):
                 department = "Primary"
             elif is_junior_class(class_name):
                 department = "General"
-
             cur.execute(
                 """
-                SELECT note_path, note_filename
+                SELECT id, note_path, note_filename, subject_name
                 FROM subjects
-                WHERE id = %s
-                  AND class_name = %s
-                  AND department = %s
+                WHERE id = %s AND class_name = %s AND department = %s
                 LIMIT 1
                 """,
                 (subject_id, class_name, department)
@@ -1285,35 +1279,100 @@ def view_note(subject_id):
         else:
             cur.execute(
                 """
-                SELECT note_path, note_filename
+                SELECT id, note_path, note_filename, subject_name
                 FROM subjects
                 WHERE id = %s
                 LIMIT 1
                 """,
                 (subject_id,)
             )
-
-        subject = cur.fetchone()
+        return cur.fetchone()
     finally:
         conn.close()
 
+
+@app.route("/note/<int:subject_id>")
+@student_or_teacher_required
+def view_note(subject_id):
+    subject = get_note_for_viewer(subject_id)
     if not subject or not subject.get("note_path"):
         return ("Note not found.", 404)
+    return render_template(
+        "note_view.html",
+        subject=subject,
+        note_file_url=url_for("note_file", subject_id=subject_id),
+        download_url=url_for("download_note", subject_id=subject_id)
+    )
 
+
+@app.route("/note-file/<int:subject_id>")
+@student_or_teacher_required
+def note_file(subject_id):
+    subject = get_note_for_viewer(subject_id)
+    if not subject or not subject.get("note_path"):
+        return ("Note not found.", 404)
     try:
         data = download_from_storage(subject["note_path"])
         filename = subject.get("note_filename") or "school-note"
-        response = send_file(
-            io.BytesIO(data),
-            mimetype=guess_type(filename)[0] or "application/octet-stream",
-            as_attachment=False,
-            download_name=filename
-        )
+        extension = os.path.splitext(filename)[1].lower()
+
+        if extension in (".doc", ".docx"):
+            with tempfile.TemporaryDirectory() as temp_dir:
+                source_path = os.path.join(temp_dir, secure_filename(filename))
+                with open(source_path, "wb") as source:
+                    source.write(data)
+                command = [
+                    "soffice", "--headless", "--convert-to", "pdf",
+                    "--outdir", temp_dir, source_path
+                ]
+                subprocess.run(command, check=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=120)
+                pdf_path = os.path.splitext(source_path)[0] + ".pdf"
+                if not os.path.isfile(pdf_path):
+                    return ("Word preview conversion failed.", 500)
+                with open(pdf_path, "rb") as converted:
+                    pdf_data = converted.read()
+            response = send_file(
+                io.BytesIO(pdf_data),
+                mimetype="application/pdf",
+                as_attachment=False,
+                download_name=os.path.splitext(filename)[0] + ".pdf"
+            )
+        elif extension == ".pdf":
+            response = send_file(
+                io.BytesIO(data),
+                mimetype="application/pdf",
+                as_attachment=False,
+                download_name=filename
+            )
+        else:
+            return ("Preview is available for PDF and Word documents only.", 415)
+
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
     except Exception as e:
-        print("VIEW NOTE ERROR:", repr(e))
-        return ("Could not open this note. Please try again later.", 500)
+        print("NOTE PREVIEW ERROR:", repr(e))
+        return ("Could not display this note. Please try again later.", 500)
+
+
+@app.route("/download-note/<int:subject_id>")
+@student_or_teacher_required
+def download_note(subject_id):
+    subject = get_note_for_viewer(subject_id)
+    if not subject or not subject.get("note_path"):
+        return ("Note not found.", 404)
+    try:
+        data = download_from_storage(subject["note_path"])
+        filename = subject.get("note_filename") or "school-note"
+        return send_file(
+            io.BytesIO(data),
+            mimetype=guess_type(filename)[0] or "application/octet-stream",
+            as_attachment=True,
+            download_name=filename
+        )
+    except Exception as e:
+        print("NOTE DOWNLOAD ERROR:", repr(e))
+        return ("Could not download this note. Please try again later.", 500)
 
 
 @app.route("/results")
