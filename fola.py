@@ -159,6 +159,17 @@ def init_db():
         """)
 
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS teacher_score_access (
+                id SERIAL PRIMARY KEY,
+                teacher_id INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+                class_name TEXT NOT NULL,
+                department TEXT NOT NULL,
+                subject_name TEXT NOT NULL,
+                UNIQUE (teacher_id, class_name, department, subject_name)
+            )
+        """)
+
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS subjects (
                 id SERIAL PRIMARY KEY,
                 subject_name TEXT NOT NULL,
@@ -1955,6 +1966,22 @@ def admin():
         )
         admin_count = cur.fetchone()["count"]
 
+        cur.execute("""
+            SELECT id, class_name, department, subject_name
+            FROM subjects
+            ORDER BY class_name, department, subject_name
+        """)
+        access_subjects = cur.fetchall()
+
+        cur.execute("""
+            SELECT a.id, a.teacher_id, t.name AS teacher_name,
+                   a.class_name, a.department, a.subject_name
+            FROM teacher_score_access a
+            JOIN teachers t ON t.id = a.teacher_id
+            ORDER BY t.name, a.class_name, a.department, a.subject_name
+        """)
+        teacher_score_access = cur.fetchall()
+
         students = []
         teachers = []
         subjects_list = []
@@ -2044,6 +2071,8 @@ def admin():
         section=section,
         students=students,
         teachers=teachers,
+        access_subjects=access_subjects,
+        teacher_score_access=teacher_score_access,
         subjects=subjects_list,
         student_count=student_count,
         teacher_count=teacher_count,
@@ -2056,6 +2085,79 @@ def admin():
         departments=DEPARTMENTS,
         terms=TERMS
     )
+
+
+@app.route("/admin/teacher-score-access", methods=["POST"])
+@admin_required
+def save_teacher_score_access():
+    teacher_id = request.form.get("teacher_id", type=int)
+    class_name = request.form.get("class_name", "").strip().upper()
+    department = request.form.get("department", "").strip()
+    selected_subjects = request.form.getlist("subject_names")
+
+    if not teacher_id or class_name not in CLASSES or department not in DEPARTMENTS:
+        flash("Choose a valid teacher, class and department.")
+        return redirect(url_for("admin"))
+
+    if is_primary_class(class_name):
+        department = "Primary"
+    elif is_junior_class(class_name):
+        department = "General"
+
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM teachers WHERE id = %s", (teacher_id,))
+        if not cur.fetchone():
+            flash("Teacher not found.")
+            return redirect(url_for("admin"))
+
+        cur.execute("""
+            SELECT DISTINCT subject_name FROM subjects
+            WHERE class_name = %s AND department = %s
+        """, (class_name, department))
+        valid_subjects = {row["subject_name"] for row in cur.fetchall()}
+        selected_subjects = sorted(set(selected_subjects) & valid_subjects)
+
+        cur.execute("""
+            DELETE FROM teacher_score_access
+            WHERE teacher_id = %s AND class_name = %s AND department = %s
+        """, (teacher_id, class_name, department))
+
+        for subject_name in selected_subjects:
+            cur.execute("""
+                INSERT INTO teacher_score_access
+                    (teacher_id, class_name, department, subject_name)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (teacher_id, class_name, department, subject_name)
+                DO NOTHING
+            """, (teacher_id, class_name, department, subject_name))
+
+        conn.commit()
+        flash("Teacher score-entry access saved. The assignment applies to every term.")
+    except Exception as e:
+        conn.rollback()
+        print("SAVE TEACHER SCORE ACCESS ERROR:", repr(e))
+        flash("Could not save teacher access.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/teacher-score-access/delete", methods=["POST"])
+@admin_required
+def delete_teacher_score_access():
+    access_id = request.form.get("access_id", type=int)
+    if not access_id:
+        flash("Select an access assignment to remove.")
+        return redirect(url_for("admin"))
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM teacher_score_access WHERE id = %s", (access_id,))
+    flash("Teacher access assignment removed.")
+    return redirect(url_for("admin"))
 
 
 @app.route("/admin/dashboard")
