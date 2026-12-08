@@ -2261,14 +2261,17 @@ def save_teacher_score_access():
     department = request.form.get("department", "").strip()
     selected_subjects = request.form.getlist("subject_names")
 
-    if not teacher_id or class_name not in CLASSES or department not in DEPARTMENTS:
-        flash("Choose a valid teacher, class and department.")
+    if not teacher_id or class_name not in CLASSES:
+        flash("Choose a valid teacher and class.")
         return redirect(url_for("admin"))
 
     if is_primary_class(class_name):
         department = "Primary"
     elif is_junior_class(class_name):
         department = "General"
+    elif department not in ("Science", "Art", "Commercial"):
+        flash("Choose a valid senior department.")
+        return redirect(url_for("admin"))
 
     conn = get_db()
     try:
