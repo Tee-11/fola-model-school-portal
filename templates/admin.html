@@ -1014,6 +1014,51 @@
         </div>
 
         <div class="card full">
+            <h2>Teacher Score-Entry Access</h2>
+            <p class="hint">Choose a teacher, class and department, then select the subjects they may enter scores for. Access is not term-specific; save again to edit that teacher/class/department assignment.</p>
+            <form method="POST" action="{{ url_for('save_teacher_score_access') }}">
+                <label>Teacher</label>
+                <select name="teacher_id" required>
+                    <option value="">Select teacher</option>
+                    {% for teacher in teachers %}
+                    <option value="{{ teacher.id }}">{{ teacher.name }}</option>
+                    {% endfor %}
+                </select>
+                <label>Class</label>
+                <select name="class_name" id="score_access_class" required onchange="filterScoreAccessSubjects()">
+                    <option value="">Select class</option>
+                    {% for item in classes %}<option value="{{ item }}">{{ item }}</option>{% endfor %}
+                </select>
+                <label>Department</label>
+                <select name="department" id="score_access_department" required onchange="filterScoreAccessSubjects()">
+                    {% for item in departments %}<option value="{{ item }}">{{ item }}</option>{% endfor %}
+                </select>
+                <label>Allowed subjects</label>
+                <div id="score_access_subjects" style="display:grid;gap:8px;margin:10px 0 18px;">
+                    {% for subject in access_subjects %}
+                    <label class="score-access-option" data-class="{{ subject.class_name }}" data-department="{{ subject.department }}" style="font-weight:normal;">
+                        <input type="checkbox" name="subject_names" value="{{ subject.subject_name }}">
+                        {{ subject.subject_name }} <small>({{ subject.class_name }} · {{ subject.department }})</small>
+                    </label>
+                    {% endfor %}
+                </div>
+                <button type="submit">Save / Update Access</button>
+            </form>
+            <h3 style="margin-top:22px;">Current assignments</h3>
+            {% if teacher_score_access %}
+                {% for access in teacher_score_access %}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #eee;">
+                    <span>{{ access.teacher_name }} — {{ access.class_name }} / {{ access.department }} / {{ access.subject_name }}</span>
+                    <form method="POST" action="{{ url_for('delete_teacher_score_access') }}">
+                        <input type="hidden" name="access_id" value="{{ access.id }}">
+                        <button type="submit" onclick="return confirm('Remove this teacher access?')">Remove</button>
+                    </form>
+                </div>
+                {% endfor %}
+            {% else %}<p>No score-entry access has been assigned yet.</p>{% endif %}
+        </div>
+
+        <div class="card full">
 
             <h2>Upload Student Result</h2>
 
@@ -1136,6 +1181,21 @@
     toggleDepartment("register_class", "register_department");
     toggleDepartment("edit_class", "edit_department");
     toggleDepartment("subject_class", "subject_department");
+
+    function filterScoreAccessSubjects() {
+        const className = document.getElementById("score_access_class").value;
+        const departmentSelect = document.getElementById("score_access_department");
+        if (className.startsWith("BASIC")) departmentSelect.value = "Primary";
+        else if (className.startsWith("JSS")) departmentSelect.value = "General";
+
+        document.querySelectorAll(".score-access-option").forEach(option => {
+            const visible = option.dataset.class === className &&
+                option.dataset.department === departmentSelect.value;
+            option.style.display = visible ? "block" : "none";
+            if (!visible) option.querySelector("input").checked = false;
+        });
+    }
+    filterScoreAccessSubjects();
 </script>
 
 </body>
