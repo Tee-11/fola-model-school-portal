@@ -236,11 +236,14 @@ def init_db():
                 comments TEXT,
                 resumption_date TEXT,
                 school_days INTEGER,
+                photo_path TEXT,
                 published BOOLEAN NOT NULL DEFAULT FALSE,
                 updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(student_id, term)
             )
         """)
+
+        cur.execute("ALTER TABLE result_drafts ADD COLUMN IF NOT EXISTS photo_path TEXT")
 
         cur.execute("""
             CREATE TABLE IF NOT EXISTS news (
@@ -2367,6 +2370,20 @@ def edit_result_draft(student_id):
             comments=request.form.get("comments","").strip()
             resumption_date=request.form.get("resumption_date","").strip()
             school_days=request.form.get("school_days","").strip()
+            photo = request.files.get("student_photo")
+            photo_path = None
+            if photo and photo.filename:
+                photo_name = secure_filename(photo.filename)
+                photo_ext = photo_name.rsplit(".", 1)[-1].lower() if "." in photo_name else ""
+                if photo_ext not in ("jpg", "jpeg", "png", "webp"):
+                    flash("Student photo must be JPG, PNG or WEBP.")
+                    return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+                photo_bytes = photo.read()
+                if not photo_bytes:
+                    flash("The selected student photo is empty.")
+                    return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+                photo_path = f"result-photos/{uuid.uuid4().hex}.{photo_ext}"
+                upload_to_storage(photo_path, photo_bytes, guess_type(photo_name)[0] or "image/jpeg")
             try:
                 days=int(school_days) if school_days else None
                 if days is not None and days < 0: raise ValueError()
@@ -2374,13 +2391,14 @@ def edit_result_draft(student_id):
                 flash("School days must be a non-negative whole number.")
                 return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
             cur.execute("""
-                INSERT INTO result_drafts(student_id,term,attendance,comments,resumption_date,school_days,published)
-                VALUES(%s,%s,%s,%s,%s,%s,FALSE)
+                INSERT INTO result_drafts(student_id,term,attendance,comments,resumption_date,school_days,photo_path,published)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,FALSE)
                 ON CONFLICT(student_id,term) DO UPDATE SET
                 attendance=EXCLUDED.attendance,comments=EXCLUDED.comments,
                 resumption_date=EXCLUDED.resumption_date,school_days=EXCLUDED.school_days,
+                photo_path=COALESCE(EXCLUDED.photo_path,result_drafts.photo_path),
                 published=FALSE,updated_at=CURRENT_TIMESTAMP
-            """,(student_id,term,attendance,comments,resumption_date,days))
+            """,(student_id,term,attendance,comments,resumption_date,days,photo_path))
             conn.commit()
             flash("Result details saved as a draft.")
             return redirect(url_for("admin_result_drafts",term=term))
@@ -2405,12 +2423,35 @@ def publish_result_draft(student_id):
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute("""
+                SELECT d.id, d.attendance, d.comments, d.resumption_date, d.school_days,
+                       s.class_name, s.department
+                FROM result_drafts d JOIN students s ON s.id=d.student_id
+                WHERE d.student_id=%s AND d.term=%s
+            """,(student_id,term))
+            draft=cur.fetchone()
+            if not draft:
+                flash("Save the result details before publishing.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            if not all([draft["attendance"], draft["comments"], draft["resumption_date"], draft["school_days"] is not None]):
+                flash("Complete attendance, comments, resumption date and school days before publishing.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            cur.execute("""
+                SELECT COUNT(*) AS total FROM subjects
+                WHERE class_name=%s AND department=%s AND term=%s
+            """,(draft["class_name"],draft["department"],term))
+            required=cur.fetchone()["total"]
+            cur.execute("""
+                SELECT COUNT(*) AS entered FROM score_entries
+                WHERE student_id=%s AND term=%s AND score IS NOT NULL
+            """,(student_id,term))
+            entered=cur.fetchone()["entered"]
+            if required == 0 or entered < required:
+                flash("Enter scores for every subject offered in this class before publishing.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            cur.execute("""
                 UPDATE result_drafts SET published=TRUE,updated_at=CURRENT_TIMESTAMP
                 WHERE student_id=%s AND term=%s
             """,(student_id,term))
-            if cur.rowcount == 0:
-                flash("Save the result details before publishing.")
-                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
     flash("Result published.")
     return redirect(url_for("admin_result_drafts",term=term))
 
