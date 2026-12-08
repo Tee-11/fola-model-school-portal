@@ -2428,7 +2428,7 @@ def edit_result_draft(student_id):
         draft=cur.fetchone()
         cur.execute("""
             SELECT subject_name,test_score,exam_score,CASE WHEN test_score IS NOT NULL AND exam_score IS NOT NULL THEN test_score+exam_score ELSE NULL END AS total FROM score_entries WHERE student_id=%s AND term=%s AND class_name=%s AND department=%s ORDER BY subject_name
-        """,(student_id,term))
+        """,(student_id,term,student["class_name"],student["department"]))
         scores=cur.fetchall()
     finally:
         conn.close()
