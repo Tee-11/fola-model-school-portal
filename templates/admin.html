@@ -1031,6 +1031,7 @@
                 </select>
                 <label>Department</label>
                 <select name="department" id="score_access_department" required onchange="filterScoreAccessSubjects()">
+                    <option value="General">General (JSS)</option>
                     {% for item in departments %}<option value="{{ item }}">{{ item }}</option>{% endfor %}
                 </select>
                 <label>Allowed subjects</label>
