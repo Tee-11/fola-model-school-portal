@@ -159,6 +159,17 @@ def init_db():
         """)
 
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS teacher_score_access (
+                id SERIAL PRIMARY KEY,
+                teacher_id INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+                class_name TEXT NOT NULL,
+                department TEXT NOT NULL,
+                subject_name TEXT NOT NULL,
+                UNIQUE (teacher_id, class_name, department, subject_name)
+            )
+        """)
+
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS subjects (
                 id SERIAL PRIMARY KEY,
                 subject_name TEXT NOT NULL,
@@ -200,6 +211,44 @@ def init_db():
                 ON DELETE CASCADE
             )
         """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS score_entries (
+                id SERIAL PRIMARY KEY,
+                student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                class_name TEXT NOT NULL,
+                department TEXT NOT NULL,
+                subject_name TEXT NOT NULL,
+                term TEXT NOT NULL,
+                score NUMERIC(6,2),
+                test_score NUMERIC(6,2),
+                exam_score NUMERIC(6,2),
+                updated_by INTEGER NOT NULL REFERENCES teachers(id),
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(student_id, class_name, department, subject_name, term)
+            )
+        """)
+
+        cur.execute("ALTER TABLE score_entries ADD COLUMN IF NOT EXISTS test_score NUMERIC(6,2)")
+        cur.execute("ALTER TABLE score_entries ADD COLUMN IF NOT EXISTS exam_score NUMERIC(6,2)")
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS result_drafts (
+                id SERIAL PRIMARY KEY,
+                student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                term TEXT NOT NULL,
+                attendance TEXT,
+                comments TEXT,
+                resumption_date TEXT,
+                school_days INTEGER,
+                photo_path TEXT,
+                published BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(student_id, term)
+            )
+        """)
+
+        cur.execute("ALTER TABLE result_drafts ADD COLUMN IF NOT EXISTS photo_path TEXT")
 
         cur.execute("""
             CREATE TABLE IF NOT EXISTS news (
@@ -1436,12 +1485,91 @@ def results():
     finally:
         conn.close()
 
-    return render_template(
-        "results.html",
-        results=result_rows,
-        term=term,
-        terms=TERMS
-    )
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        if term in TERMS:
+            cur.execute("""
+                SELECT d.id, d.term, s.name AS student_name, s.class_name,
+                       s.department, d.published
+                FROM result_drafts d JOIN students s ON s.id=d.student_id
+                WHERE d.student_id=%s AND d.term=%s AND d.published=TRUE
+                ORDER BY d.id DESC
+            """,(student_id,term))
+        else:
+            cur.execute("""
+                SELECT d.id, d.term, s.name AS student_name, s.class_name,
+                       s.department, d.published
+                FROM result_drafts d JOIN students s ON s.id=d.student_id
+                WHERE d.student_id=%s AND d.published=TRUE ORDER BY d.id DESC
+            """,(student_id,))
+        published_results=cur.fetchall()
+    finally:
+        conn.close()
+
+    return render_template("results.html", results=result_rows,
+        published_results=published_results, term=term, terms=TERMS)
+
+
+@app.route("/result-photo/<int:draft_id>")
+def result_photo(draft_id):
+    student_id = session.get("student_id")
+    if not session.get("admin") and not student_id:
+        return ("Login required.", 401)
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT photo_path, student_id, published FROM result_drafts
+            WHERE id=%s LIMIT 1
+        """, (draft_id,))
+        draft = cur.fetchone()
+    finally:
+        conn.close()
+    if not draft or not draft["photo_path"]:
+        return ("Photo not found.", 404)
+    if not session.get("admin") and (draft["student_id"] != student_id or not draft["published"]):
+        return ("Photo not found.", 404)
+    try:
+        data = download_from_storage(draft["photo_path"])
+        content_type = guess_type(draft["photo_path"])[0] or "image/jpeg"
+        return send_file(io.BytesIO(data), mimetype=content_type)
+    except Exception as e:
+        print("RESULT PHOTO ERROR:", repr(e))
+        return ("Photo unavailable.", 404)
+
+
+@app.route("/published-result/<int:draft_id>")
+@student_required
+def view_published_result(draft_id):
+    student_id=session.get("student_id")
+    conn=get_db()
+    try:
+        cur=conn.cursor()
+        cur.execute("""
+            SELECT d.*, s.name AS student_name, s.class_name, s.department
+            FROM result_drafts d JOIN students s ON s.id=d.student_id
+            WHERE d.id=%s AND d.student_id=%s AND d.published=TRUE LIMIT 1
+        """,(draft_id,student_id))
+        draft=cur.fetchone()
+        if not draft: return ("Published result not found.",404)
+        cur.execute("""
+            SELECT subject_name,test_score,exam_score,test_score+exam_score AS total
+            FROM score_entries WHERE student_id=%s AND term=%s AND class_name=%s AND department=%s
+            ORDER BY subject_name
+        """,(student_id,draft["term"],draft["class_name"],draft["department"]))
+        scores=[]
+        for row in cur.fetchall():
+            total=float(row["total"]) if row["total"] is not None else None
+            grade=("A1" if total>=75 else "B2" if total>=70 else "B3" if total>=65 else "C4" if total>=60 else "C5" if total>=55 else "C6" if total>=50 else "D7" if total>=45 else "E8" if total>=40 else "F9") if total is not None else "—"
+            remark=("Excellent" if total>=75 else "Very Good" if total>=70 else "Good" if total>=65 else "Credit" if total>=50 else "Pass" if total>=40 else "Fail") if total is not None else "—"
+            scores.append({"subject_name":row["subject_name"],"test_score":float(row["test_score"]) if row["test_score"] is not None else None,"exam_score":float(row["exam_score"]) if row["exam_score"] is not None else None,"total":total,"grade":grade,"remark":remark})
+        subject_count=len(scores)
+        grade_counts={g:sum(1 for x in scores if x["grade"]==g) for g in ("A1","B2","B3","C4","C5","C6","D7","E8","F9")}
+        result_summary={"subject_count":subject_count,"total_test":sum(x["test_score"] or 0 for x in scores),"total_exam":sum(x["exam_score"] or 0 for x in scores),"total_obtained":sum(x["total"] or 0 for x in scores),"average":round(sum(x["total"] or 0 for x in scores)/subject_count,2) if subject_count else 0,"grade_counts":grade_counts}
+    finally:
+        conn.close()
+    return render_template("published_result.html",draft=draft,scores=scores,summary=result_summary)
 
 
 @app.route(
@@ -1855,6 +1983,13 @@ def teacher():
     try:
         cur = conn.cursor()
 
+        cur.execute("""
+            SELECT class_name, department, subject_name
+            FROM teacher_score_access WHERE teacher_id=%s
+            ORDER BY class_name,department,subject_name
+        """,(session.get("teacher_id"),))
+        score_assignments=cur.fetchall()
+
         cur.execute(
             """
             SELECT *
@@ -1887,8 +2022,76 @@ def teacher():
         term=term,
         classes=CLASSES,
         departments=DEPARTMENTS,
-        terms=TERMS
+        terms=TERMS,
+        score_assignments=score_assignments
     )
+
+
+@app.route("/teacher/score-entry", methods=["GET", "POST"])
+@teacher_required
+def teacher_score_entry():
+    teacher_id = session.get("teacher_id")
+    class_name = request.values.get("class_name", "").strip().upper()
+    department = request.values.get("department", "").strip()
+    subject_name = request.values.get("subject_name", "").strip()
+    term = request.values.get("term", "First Term").strip()
+    if term not in TERMS:
+        term = "First Term"
+
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT class_name,department,subject_name FROM teacher_score_access WHERE teacher_id=%s ORDER BY class_name,department,subject_name",(teacher_id,))
+        assignments = cur.fetchall()
+        allowed = next((a for a in assignments if a["class_name"]==class_name and a["department"]==department and a["subject_name"]==subject_name),None)
+        if request.method == "POST":
+            if not allowed:
+                flash("You are not assigned to enter scores for this class and subject.")
+                return redirect(url_for("teacher_score_entry"))
+            cur.execute("SELECT id FROM subjects WHERE class_name=%s AND department=%s AND subject_name=%s AND term=%s LIMIT 1",(class_name,department,subject_name,term))
+            if not cur.fetchone():
+                flash("That subject is not available for the selected term.")
+                return redirect(url_for("teacher_score_entry"))
+            cur.execute("SELECT id FROM students WHERE class_name=%s AND department=%s ORDER BY name",(class_name,department))
+            students=cur.fetchall()
+            for student in students:
+                test_raw=request.form.get("test_"+str(student["id"]),"").strip()
+                exam_raw=request.form.get("exam_"+str(student["id"]),"").strip()
+                try:
+                    test=float(test_raw) if test_raw else None
+                    exam=float(exam_raw) if exam_raw else None
+                    if test is not None and not 0<=test<=40: raise ValueError()
+                    if exam is not None and not 0<=exam<=60: raise ValueError()
+                except ValueError:
+                    conn.rollback()
+                    flash("Test scores must be 0–40 and exam scores must be 0–60.")
+                    return redirect(url_for("teacher_score_entry",class_name=class_name,department=department,subject_name=subject_name,term=term))
+                total=test+exam if test is not None and exam is not None else None
+                cur.execute("""
+                    INSERT INTO score_entries(student_id,class_name,department,subject_name,term,score,test_score,exam_score,updated_by)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT(student_id,class_name,department,subject_name,term)
+                    DO UPDATE SET score=EXCLUDED.score,test_score=EXCLUDED.test_score,
+                    exam_score=EXCLUDED.exam_score,updated_by=EXCLUDED.updated_by,updated_at=CURRENT_TIMESTAMP
+                """,(student["id"],class_name,department,subject_name,term,total,test,exam,teacher_id))
+            conn.commit()
+            flash("Test and exam scores saved.")
+            return redirect(url_for("teacher_score_entry",class_name=class_name,department=department,subject_name=subject_name,term=term))
+        students=[]
+        if allowed:
+            cur.execute("""
+                SELECT s.id,s.name,e.test_score,e.exam_score FROM students s
+                LEFT JOIN score_entries e ON e.student_id=s.id AND e.class_name=%s
+                AND e.department=%s AND e.subject_name=%s AND e.term=%s
+                WHERE s.class_name=%s AND s.department=%s ORDER BY s.name
+            """,(class_name,department,subject_name,term,class_name,department))
+            students=cur.fetchall()
+    finally:
+        conn.close()
+    class_options=sorted({a["class_name"] for a in assignments})
+    return render_template("teacher_score_entry.html",assignments=assignments,class_options=class_options,
+        selected_class=class_name,selected_department=department,selected_subject=subject_name,
+        selected_term=term,students=students,terms=TERMS)
 
 
 @app.route("/teacher/news")
@@ -1954,6 +2157,22 @@ def admin():
             "SELECT COUNT(*) AS count FROM admins"
         )
         admin_count = cur.fetchone()["count"]
+
+        cur.execute("""
+            SELECT id, class_name, department, subject_name
+            FROM subjects
+            ORDER BY class_name, department, subject_name
+        """)
+        access_subjects = cur.fetchall()
+
+        cur.execute("""
+            SELECT a.id, a.teacher_id, t.name AS teacher_name,
+                   a.class_name, a.department, a.subject_name
+            FROM teacher_score_access a
+            JOIN teachers t ON t.id = a.teacher_id
+            ORDER BY t.name, a.class_name, a.department, a.subject_name
+        """)
+        teacher_score_access = cur.fetchall()
 
         students = []
         teachers = []
@@ -2044,6 +2263,8 @@ def admin():
         section=section,
         students=students,
         teachers=teachers,
+        access_subjects=access_subjects,
+        teacher_score_access=teacher_score_access,
         subjects=subjects_list,
         student_count=student_count,
         teacher_count=teacher_count,
@@ -2056,6 +2277,210 @@ def admin():
         departments=DEPARTMENTS,
         terms=TERMS
     )
+
+
+@app.route("/admin/teacher-score-access", methods=["POST"])
+@admin_required
+def save_teacher_score_access():
+    teacher_id = request.form.get("teacher_id", type=int)
+    class_name = request.form.get("class_name", "").strip().upper()
+    department = request.form.get("department", "").strip()
+    selected_subjects = request.form.getlist("subject_names")
+
+    if not teacher_id or class_name not in CLASSES:
+        flash("Choose a valid teacher and class.")
+        return redirect(url_for("admin"))
+
+    if is_primary_class(class_name):
+        department = "Primary"
+    elif is_junior_class(class_name):
+        department = "General"
+    elif department not in ("Science", "Art", "Commercial"):
+        flash("Choose a valid senior department.")
+        return redirect(url_for("admin"))
+
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM teachers WHERE id = %s", (teacher_id,))
+        if not cur.fetchone():
+            flash("Teacher not found.")
+            return redirect(url_for("admin"))
+
+        cur.execute("""
+            SELECT DISTINCT subject_name FROM subjects
+            WHERE class_name = %s AND department = %s
+        """, (class_name, department))
+        valid_subjects = {row["subject_name"] for row in cur.fetchall()}
+        selected_subjects = sorted(set(selected_subjects) & valid_subjects)
+
+        cur.execute("""
+            DELETE FROM teacher_score_access
+            WHERE teacher_id = %s AND class_name = %s AND department = %s
+        """, (teacher_id, class_name, department))
+
+        for subject_name in selected_subjects:
+            cur.execute("""
+                INSERT INTO teacher_score_access
+                    (teacher_id, class_name, department, subject_name)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (teacher_id, class_name, department, subject_name)
+                DO NOTHING
+            """, (teacher_id, class_name, department, subject_name))
+
+        conn.commit()
+        flash("Teacher score-entry access saved. The assignment applies to every term.")
+    except Exception as e:
+        conn.rollback()
+        print("SAVE TEACHER SCORE ACCESS ERROR:", repr(e))
+        flash("Could not save teacher access.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/teacher-score-access/delete", methods=["POST"])
+@admin_required
+def delete_teacher_score_access():
+    access_id = request.form.get("access_id", type=int)
+    if not access_id:
+        flash("Select an access assignment to remove.")
+        return redirect(url_for("admin"))
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM teacher_score_access WHERE id = %s", (access_id,))
+    flash("Teacher access assignment removed.")
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/result-drafts")
+@admin_required
+def admin_result_drafts():
+    term = request.args.get("term", "First Term").strip()
+    if term not in TERMS: term = "First Term"
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT s.id AS student_id, s.name, s.class_name, s.department,
+                   d.id AS draft_id, d.attendance, d.comments, d.resumption_date,
+                   d.school_days, d.published
+            FROM students s LEFT JOIN result_drafts d
+              ON d.student_id=s.id AND d.term=%s
+            ORDER BY s.class_name,s.department,s.name
+        """, (term,))
+        rows=cur.fetchall()
+    finally:
+        conn.close()
+    return render_template("admin_result_drafts.html", rows=rows, term=term, terms=TERMS)
+
+
+@app.route("/admin/result-drafts/<int:student_id>", methods=["GET", "POST"])
+@admin_required
+def edit_result_draft(student_id):
+    term=request.values.get("term","First Term").strip()
+    if term not in TERMS: term="First Term"
+    conn=get_db()
+    try:
+        cur=conn.cursor()
+        cur.execute("SELECT id,name,class_name,department FROM students WHERE id=%s",(student_id,))
+        student=cur.fetchone()
+        if not student: return ("Student not found.",404)
+        if request.method=="POST":
+            attendance=request.form.get("attendance","").strip()
+            comments=request.form.get("comments","").strip()
+            resumption_date=request.form.get("resumption_date","").strip()
+            school_days=request.form.get("school_days","").strip()
+            photo = request.files.get("student_photo")
+            photo_path = None
+            if photo and photo.filename:
+                photo_name = secure_filename(photo.filename)
+                photo_ext = photo_name.rsplit(".", 1)[-1].lower() if "." in photo_name else ""
+                if photo_ext not in ("jpg", "jpeg", "png", "webp"):
+                    flash("Student photo must be JPG, PNG or WEBP.")
+                    return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+                photo_bytes = photo.read()
+                if not photo_bytes:
+                    flash("The selected student photo is empty.")
+                    return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+                photo_path = f"result-photos/{uuid.uuid4().hex}.{photo_ext}"
+                upload_to_storage(photo_path, photo_bytes, guess_type(photo_name)[0] or "image/jpeg")
+            try:
+                days=int(school_days) if school_days else None
+                attended=int(attendance) if attendance else None
+                if days is not None and days < 1: raise ValueError()
+                if attended is not None and attended < 0: raise ValueError()
+                if attended is not None and days is not None and attended > days: raise ValueError()
+            except ValueError:
+                flash("Enter valid attendance: days attended cannot exceed the number of school days.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            attendance=str(attended) if attended is not None else ""
+            cur.execute("""
+                INSERT INTO result_drafts(student_id,term,attendance,comments,resumption_date,school_days,photo_path,published)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,FALSE)
+                ON CONFLICT(student_id,term) DO UPDATE SET
+                attendance=EXCLUDED.attendance,comments=EXCLUDED.comments,
+                resumption_date=EXCLUDED.resumption_date,school_days=EXCLUDED.school_days,
+                photo_path=COALESCE(EXCLUDED.photo_path,result_drafts.photo_path),
+                published=FALSE,updated_at=CURRENT_TIMESTAMP
+            """,(student_id,term,attendance,comments,resumption_date,days,photo_path))
+            conn.commit()
+            flash("Result details saved as a draft.")
+            return redirect(url_for("admin_result_drafts",term=term))
+        cur.execute("SELECT * FROM result_drafts WHERE student_id=%s AND term=%s",(student_id,term))
+        draft=cur.fetchone()
+        cur.execute("""
+            SELECT subject_name,test_score,exam_score,CASE WHEN test_score IS NOT NULL AND exam_score IS NOT NULL THEN test_score+exam_score ELSE NULL END AS total FROM score_entries WHERE student_id=%s AND term=%s AND class_name=%s AND department=%s ORDER BY subject_name
+        """,(student_id,term,student["class_name"],student["department"]))
+        scores=cur.fetchall()
+    finally:
+        conn.close()
+    return render_template("admin_result_draft_edit.html",student=student,draft=draft,
+        scores=scores,term=term)
+
+
+@app.route("/admin/result-drafts/<int:student_id>/publish", methods=["POST"])
+@admin_required
+def publish_result_draft(student_id):
+    term=request.form.get("term","").strip()
+    if term not in TERMS: return ("Invalid term.",400)
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT d.id, d.attendance, d.comments, d.resumption_date, d.school_days,
+                       s.class_name, s.department
+                FROM result_drafts d JOIN students s ON s.id=d.student_id
+                WHERE d.student_id=%s AND d.term=%s
+            """,(student_id,term))
+            draft=cur.fetchone()
+            if not draft:
+                flash("Save the result details before publishing.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            if not all([draft["attendance"], draft["comments"], draft["resumption_date"], draft["school_days"] is not None]):
+                flash("Complete attendance, comments, resumption date and school days before publishing.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            cur.execute("""
+                SELECT COUNT(*) AS total FROM subjects
+                WHERE class_name=%s AND department=%s AND term=%s
+            """,(draft["class_name"],draft["department"],term))
+            required=cur.fetchone()["total"]
+            cur.execute("""
+                SELECT COUNT(*) AS entered FROM score_entries
+                WHERE student_id=%s AND term=%s AND class_name=%s AND department=%s
+                  AND test_score IS NOT NULL AND exam_score IS NOT NULL
+            """,(student_id,term,draft["class_name"],draft["department"]))
+            entered=cur.fetchone()["entered"]
+            if required == 0 or entered < required:
+                flash("Enter scores for every subject offered in this class before publishing.")
+                return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            cur.execute("""
+                UPDATE result_drafts SET published=TRUE,updated_at=CURRENT_TIMESTAMP
+                WHERE student_id=%s AND term=%s
+            """,(student_id,term))
+    flash("Result published.")
+    return redirect(url_for("admin_result_drafts",term=term))
 
 
 @app.route("/admin/dashboard")
