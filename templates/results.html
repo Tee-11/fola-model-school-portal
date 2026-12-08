@@ -236,6 +236,15 @@
     </section>
 
     <section class="card">
+        <h2>Published Portal Results</h2>
+        {% if published_results %}
+            {% for result in published_results %}
+            <div class="result"><div class="result-info"><strong>{{result.term}} Result</strong><span>{{result.class_name}} · {{result.department}}</span></div><a class="open" href="{{url_for('view_published_result',draft_id=result.id)}}">Open Result</a></div>
+            {% endfor %}
+        {% else %}<div class="empty">No published portal results for this term.</div>{% endif %}
+    </section>
+
+    <section class="card">
 
         {% if results %}
 
