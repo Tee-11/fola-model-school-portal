@@ -200,6 +200,14 @@
 
     </section>
 
+    {% if score_assignments %}
+    <section class="filter-card">
+        <h2>Score Entry</h2>
+        <p>You have score-entry access for assigned classes and subjects.</p>
+        <a class="open-note" href="{{ url_for('teacher_score_entry', class_name=score_assignments[0].class_name, department=score_assignments[0].department, subject_name=score_assignments[0].subject_name) }}">Open Score Entry</a>
+    </section>
+    {% endif %}
+
     <section class="filter-card">
 
         <form method="GET" action="{{ url_for('teacher') }}">
