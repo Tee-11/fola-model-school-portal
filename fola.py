@@ -2408,10 +2408,14 @@ def edit_result_draft(student_id):
                 upload_to_storage(photo_path, photo_bytes, guess_type(photo_name)[0] or "image/jpeg")
             try:
                 days=int(school_days) if school_days else None
-                if days is not None and days < 0: raise ValueError()
+                attended=int(attendance) if attendance else None
+                if days is not None and days < 1: raise ValueError()
+                if attended is not None and attended < 0: raise ValueError()
+                if attended is not None and days is not None and attended > days: raise ValueError()
             except ValueError:
-                flash("School days must be a non-negative whole number.")
+                flash("Enter valid attendance: days attended cannot exceed the number of school days.")
                 return redirect(url_for("edit_result_draft",student_id=student_id,term=term))
+            attendance=str(attended) if attended is not None else ""
             cur.execute("""
                 INSERT INTO result_drafts(student_id,term,attendance,comments,resumption_date,school_days,photo_path,published)
                 VALUES(%s,%s,%s,%s,%s,%s,%s,FALSE)
