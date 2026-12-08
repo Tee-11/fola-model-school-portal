@@ -2174,8 +2174,14 @@ def admin():
         """)
         teacher_score_access = cur.fetchall()
 
+        cur.execute("""
+            SELECT id, name
+            FROM teachers
+            ORDER BY name
+        """)
+        teachers = cur.fetchall()
+
         students = []
-        teachers = []
         subjects_list = []
         admins = []
         news_list = []
@@ -2195,20 +2201,6 @@ def admin():
             )
 
             students = cur.fetchall()
-
-        elif section == "teachers":
-
-            cur.execute(
-                """
-                SELECT
-                    id,
-                    name
-                FROM teachers
-                ORDER BY name
-                """
-            )
-
-            teachers = cur.fetchall()
 
         elif section == "subjects":
 
