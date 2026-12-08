@@ -1477,12 +1477,51 @@ def results():
     finally:
         conn.close()
 
-    return render_template(
-        "results.html",
-        results=result_rows,
-        term=term,
-        terms=TERMS
-    )
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        if term in TERMS:
+            cur.execute("""
+                SELECT d.id, d.term, s.name AS student_name, s.class_name,
+                       s.department, d.published
+                FROM result_drafts d JOIN students s ON s.id=d.student_id
+                WHERE d.student_id=%s AND d.term=%s AND d.published=TRUE
+                ORDER BY d.id DESC
+            """,(student_id,term))
+        else:
+            cur.execute("""
+                SELECT d.id, d.term, s.name AS student_name, s.class_name,
+                       s.department, d.published
+                FROM result_drafts d JOIN students s ON s.id=d.student_id
+                WHERE d.student_id=%s AND d.published=TRUE ORDER BY d.id DESC
+            """,(student_id,))
+        published_results=cur.fetchall()
+    finally:
+        conn.close()
+
+    return render_template("results.html", results=result_rows,
+        published_results=published_results, term=term, terms=TERMS)
+
+
+@app.route("/published-result/<int:draft_id>")
+@student_required
+def view_published_result(draft_id):
+    student_id=session.get("student_id")
+    conn=get_db()
+    try:
+        cur=conn.cursor()
+        cur.execute("""
+            SELECT d.*, s.name AS student_name, s.class_name, s.department
+            FROM result_drafts d JOIN students s ON s.id=d.student_id
+            WHERE d.id=%s AND d.student_id=%s AND d.published=TRUE LIMIT 1
+        """,(draft_id,student_id))
+        draft=cur.fetchone()
+        if not draft: return ("Published result not found.",404)
+        cur.execute("SELECT subject_name,score FROM score_entries WHERE student_id=%s AND term=%s ORDER BY subject_name",(student_id,draft["term"]))
+        scores=cur.fetchall()
+    finally:
+        conn.close()
+    return render_template("published_result.html",draft=draft,scores=scores)
 
 
 @app.route(
