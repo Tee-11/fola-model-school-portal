@@ -1565,7 +1565,8 @@ def view_published_result(draft_id):
             remark=("Excellent" if total>=75 else "Very Good" if total>=70 else "Good" if total>=65 else "Credit" if total>=50 else "Pass" if total>=40 else "Fail") if total is not None else "—"
             scores.append({"subject_name":row["subject_name"],"test_score":float(row["test_score"]) if row["test_score"] is not None else None,"exam_score":float(row["exam_score"]) if row["exam_score"] is not None else None,"total":total,"grade":grade,"remark":remark})
         subject_count=len(scores)
-        result_summary={"subject_count":subject_count,"total_test":sum(x["test_score"] or 0 for x in scores),"total_exam":sum(x["exam_score"] or 0 for x in scores),"total_obtained":sum(x["total"] or 0 for x in scores),"average":round(sum(x["total"] or 0 for x in scores)/subject_count,2) if subject_count else 0}
+        grade_counts={g:sum(1 for x in scores if x["grade"]==g) for g in ("A1","B2","B3","C4","C5","C6","D7","E8","F9")}
+        result_summary={"subject_count":subject_count,"total_test":sum(x["test_score"] or 0 for x in scores),"total_exam":sum(x["exam_score"] or 0 for x in scores),"total_obtained":sum(x["total"] or 0 for x in scores),"average":round(sum(x["total"] or 0 for x in scores)/subject_count,2) if subject_count else 0,"grade_counts":grade_counts}
     finally:
         conn.close()
     return render_template("published_result.html",draft=draft,scores=scores,summary=result_summary)
