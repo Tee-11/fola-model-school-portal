@@ -1506,6 +1506,34 @@ def results():
         published_results=published_results, term=term, terms=TERMS)
 
 
+@app.route("/result-photo/<int:draft_id>")
+def result_photo(draft_id):
+    student_id = session.get("student_id")
+    if not session.get("admin") and not student_id:
+        return ("Login required.", 401)
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT photo_path, student_id, published FROM result_drafts
+            WHERE id=%s LIMIT 1
+        """, (draft_id,))
+        draft = cur.fetchone()
+    finally:
+        conn.close()
+    if not draft or not draft["photo_path"]:
+        return ("Photo not found.", 404)
+    if not session.get("admin") and (draft["student_id"] != student_id or not draft["published"]):
+        return ("Photo not found.", 404)
+    try:
+        data = download_from_storage(draft["photo_path"])
+        content_type = guess_type(draft["photo_path"])[0] or "image/jpeg"
+        return send_file(io.BytesIO(data), mimetype=content_type)
+    except Exception as e:
+        print("RESULT PHOTO ERROR:", repr(e))
+        return ("Photo unavailable.", 404)
+
+
 @app.route("/published-result/<int:draft_id>")
 @student_required
 def view_published_result(draft_id):
