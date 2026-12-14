@@ -1362,62 +1362,24 @@ def note_file(subject_id):
         return ("Note not found.", 404)
 
     try:
+        filename = subject.get("note_filename") or "school-note.pdf"
+        if not filename.lower().endswith(".pdf"):
+            return ("This older note is not a PDF. Please download it or ask the administrator to upload it again as a PDF.", 415)
+
         data = download_from_storage(subject["note_path"])
-        filename = subject.get("note_filename") or "school-note"
-        safe_name = secure_filename(filename) or "school-note"
-        extension = os.path.splitext(safe_name)[1].lower()
-
-        if extension not in {f".{ext}" for ext in ALLOWED_NOTE_EXTENSIONS}:
-            return ("This note file type is not supported.", 415)
-
-        if extension == ".pdf":
-            pdf_data = data
-            preview_name = safe_name
-        else:
-            # Convert supported office, spreadsheet, presentation and text
-            # documents to PDF so they can be viewed inside the portal.
-            with tempfile.TemporaryDirectory() as temp_dir:
-                source_path = os.path.join(temp_dir, safe_name)
-                with open(source_path, "wb") as source:
-                    source.write(data)
-
-                command = [
-                    "soffice",
-                    "--headless",
-                    "--convert-to", "pdf",
-                    "--outdir", temp_dir,
-                    source_path
-                ]
-                subprocess.run(
-                    command,
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=120
-                )
-
-                pdf_path = os.path.splitext(source_path)[0] + ".pdf"
-                if not os.path.isfile(pdf_path):
-                    return ("Document preview conversion failed.", 500)
-
-                with open(pdf_path, "rb") as converted:
-                    pdf_data = converted.read()
-
-            preview_name = os.path.splitext(safe_name)[0] + ".pdf"
+        if not data or not data.startswith(b"%PDF-"):
+            return ("The stored note is not a valid PDF document.", 415)
 
         response = send_file(
-            io.BytesIO(pdf_data),
+            io.BytesIO(data),
             mimetype="application/pdf",
             as_attachment=False,
-            download_name=preview_name
+            download_name=secure_filename(filename) or "school-note.pdf"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
-    except subprocess.TimeoutExpired:
-        print("NOTE PREVIEW ERROR: document conversion timed out")
-        return ("This document took too long to prepare for viewing. Please try downloading it.", 500)
     except Exception as e:
         print("NOTE PREVIEW ERROR:", repr(e))
         return ("Could not display this note. Please try again later.", 500)
@@ -3209,22 +3171,27 @@ def delete_teacher():
 @admin_required
 def add_subject():
     subject_name = request.form.get("subject_name", "").strip()
-    subject_link = request.form.get("subject_link", "").strip() or None
     uploaded_file = request.files.get("note_file")
     class_name = request.form.get("class_name", "").strip().upper()
     department = request.form.get("department", "").strip()
     term = request.form.get("term", "").strip()
 
-    has_file = bool(uploaded_file and uploaded_file.filename)
-    if not subject_name or not class_name or not term or (not subject_link and not has_file):
-        flash("Enter the subject details and provide either an E-note link or a note file.")
+    if not subject_name or not class_name or not term:
+        flash("Enter the subject details.")
         return redirect(url_for("admin", section="subjects"))
+
+    if not uploaded_file or not uploaded_file.filename:
+        flash("Please select a PDF note file.")
+        return redirect(url_for("admin", section="subjects"))
+
     if class_name not in CLASSES:
         flash("Invalid class.")
         return redirect(url_for("admin", section="subjects"))
+
     if term not in TERMS:
         flash("Invalid term.")
         return redirect(url_for("admin", section="subjects"))
+
     if is_primary_class(class_name):
         department = "Primary"
     elif is_junior_class(class_name):
@@ -3233,568 +3200,46 @@ def add_subject():
         flash("Select a valid department.")
         return redirect(url_for("admin", section="subjects"))
 
-    note_path = None
-    note_filename = None
-    file_bytes = None
-    content_type = None
-    if has_file:
-        original_name = secure_filename(uploaded_file.filename)
-        extension = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else ""
-        if extension not in ALLOWED_NOTE_EXTENSIONS:
-            flash("Unsupported note file. Use PDF, Word, PowerPoint, Excel, ODS, CSV or TXT.")
-            return redirect(url_for("admin", section="subjects"))
-        file_bytes = uploaded_file.read()
-        if not file_bytes:
-            flash("The selected note file is empty.")
-            return redirect(url_for("admin", section="subjects"))
-        note_filename = original_name
-        note_path = f"notes/{uuid.uuid4().hex}.{extension}"
-        content_type = guess_type(original_name)[0] or "application/octet-stream"
+    note_filename = secure_filename(uploaded_file.filename)
+    if not note_filename.lower().endswith(".pdf"):
+        flash("Please upload a PDF file. Convert Word documents to PDF before uploading.")
+        return redirect(url_for("admin", section="subjects"))
 
+    file_bytes = uploaded_file.read()
+    if not file_bytes:
+        flash("The selected note file is empty.")
+        return redirect(url_for("admin", section="subjects"))
+
+    if not file_bytes.startswith(b"%PDF-"):
+        flash("The selected file is not a valid PDF document.")
+        return redirect(url_for("admin", section="subjects"))
+
+    note_path = f"notes/{uuid.uuid4().hex}.pdf"
     conn = get_db()
+
     try:
+        upload_to_storage(note_path, file_bytes, "application/pdf")
+
         cur = conn.cursor()
-        if has_file:
-            upload_to_storage(note_path, file_bytes, content_type)
         cur.execute(
             """
             INSERT INTO subjects
                 (subject_name, subject_link, class_name, department, term, note_path, note_filename)
             VALUES (%s, %s, %s, %s, %s, %s, %s)
             """,
-            (subject_name, subject_link, class_name, department, term, note_path, note_filename)
+            (subject_name, None, class_name, department, term, note_path, note_filename)
         )
         conn.commit()
-        flash("Subject/e-note added successfully.")
+        flash("Subject and PDF note uploaded successfully.")
     except Exception as e:
         conn.rollback()
-        if note_path:
-            delete_from_storage(note_path)
+        delete_from_storage(note_path)
         print("ADD SUBJECT ERROR:", repr(e))
-        flash("Could not add subject. Please check the details and try again.")
+        flash("Could not upload the note. Please check the details and try again.")
     finally:
         conn.close()
+
     return redirect(url_for("admin", section="subjects"))
 
 
-@app.route(
-    "/admin/delete-subject/<int:subject_id>",
-    methods=["POST"]
-)
-@admin_required
-def delete_subject(subject_id):
-    conn = get_db()
-    note_path = None
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT note_path FROM subjects WHERE id = %s", (subject_id,))
-        subject = cur.fetchone()
-        if not subject:
-            flash("Subject not found.")
-            return redirect(url_for("admin", section="subjects"))
-        note_path = subject.get("note_path")
-        cur.execute("DELETE FROM subjects WHERE id = %s", (subject_id,))
-        conn.commit()
-        if note_path:
-            delete_from_storage(note_path)
-        flash("Subject deleted successfully.")
-    except Exception as e:
-        conn.rollback()
-        print("DELETE SUBJECT ERROR:", repr(e))
-        flash("Could not delete subject.")
-    finally:
-        conn.close()
-    return redirect(url_for("admin", section="subjects"))
 
-
-@app.route(
-    "/admin/upload-result",
-    methods=["POST"]
-)
-@admin_required
-def upload_result():
-
-    student_name = normalize_name(
-        request.form.get(
-            "student_name",
-            ""
-        )
-    )
-
-    term = request.form.get(
-        "term",
-        ""
-    ).strip()
-
-    uploaded_file = request.files.get(
-        "result_file"
-    )
-
-    if not student_name:
-        flash(
-            "Enter the student's registered name."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    if term not in TERMS:
-        flash(
-            "Select a valid term."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    if (
-        not uploaded_file
-        or not uploaded_file.filename
-    ):
-        flash(
-            "Please select a result file."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    original_filename = secure_filename(
-        uploaded_file.filename
-    )
-
-    if not allowed_result_file(
-        original_filename
-    ):
-        flash(
-            "This result file type is not supported."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    file_bytes = uploaded_file.read()
-
-    if not file_bytes:
-        flash(
-            "The uploaded file is empty."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    extension = os.path.splitext(
-        original_filename
-    )[1].lower()
-
-    # -------------------------------------------------
-    # VALIDATE THE ORIGINAL FILE
-    # -------------------------------------------------
-
-    try:
-
-        if extension == ".ods":
-
-            validate_ods(
-                file_bytes
-            )
-
-        elif extension in (
-            ".xlsx",
-            ".xlsm"
-        ):
-
-            load_workbook(
-                io.BytesIO(file_bytes),
-                read_only=True,
-                data_only=True
-            )
-
-        elif extension == ".xls":
-
-            import pandas as pd
-
-            pd.read_excel(
-                io.BytesIO(file_bytes),
-                engine="xlrd"
-            )
-
-    except Exception as e:
-
-        print(
-            "RESULT VALIDATION ERROR:",
-            repr(e)
-        )
-
-        flash(
-            "The uploaded result file is invalid or could not be read."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    # -------------------------------------------------
-    # FIND STUDENT
-    # -------------------------------------------------
-
-    conn = get_db()
-
-    storage_file_path = None
-    temporary_input = None
-    temporary_pdf = None
-
-    try:
-
-        cur = conn.cursor()
-
-        cur.execute(
-            """
-            SELECT id, name
-            FROM students
-            WHERE LOWER(TRIM(name))
-                  = LOWER(TRIM(%s))
-            LIMIT 1
-            """,
-            (student_name,)
-        )
-
-        student = cur.fetchone()
-
-        if not student:
-
-            flash(
-                "Student not found."
-            )
-
-            return redirect(
-                url_for("admin")
-            )
-
-        # -------------------------------------------------
-        # CONVERT SPREADSHEET TO PDF
-        # -------------------------------------------------
-
-        if extension in (
-            ".ods",
-            ".xlsx",
-            ".xlsm",
-            ".xls"
-        ):
-
-            temporary_input = os.path.join(
-                tempfile.gettempdir(),
-                f"result_{uuid.uuid4().hex}"
-                f"{extension}"
-            )
-
-            with open(
-                temporary_input,
-                "wb"
-            ) as output:
-
-                output.write(
-                    file_bytes
-                )
-
-            temporary_pdf = convert_spreadsheet_to_pdf(
-                temporary_input
-            )
-
-            if not temporary_pdf:
-
-                flash(
-                    "The spreadsheet could not be converted to PDF. "
-                    "Please check the Render logs."
-                )
-
-                return redirect(
-                    url_for("admin")
-                )
-
-            with open(
-                temporary_pdf,
-                "rb"
-            ) as pdf_file:
-
-                final_file_bytes = pdf_file.read()
-
-            stored_extension = ".pdf"
-
-            content_type = (
-                "application/pdf"
-            )
-
-        else:
-
-            # PDF/images/CSV/TXT stay as they are.
-            final_file_bytes = file_bytes
-
-            stored_extension = extension
-
-            content_type = (
-                guess_type(
-                    original_filename
-                )[0]
-                or "application/octet-stream"
-            )
-
-        # -------------------------------------------------
-        # CREATE UNIQUE STORAGE NAME
-        # -------------------------------------------------
-
-        unique_filename = (
-            f"{uuid.uuid4().hex}"
-            f"{stored_extension}"
-        )
-
-        storage_file_path = storage_path(
-            unique_filename
-        )
-
-        # -------------------------------------------------
-        # UPLOAD TO SUPABASE
-        # -------------------------------------------------
-
-        upload_to_storage(
-            storage_file_path,
-            final_file_bytes,
-            content_type
-        )
-
-        # -------------------------------------------------
-        # SAVE RESULT INFORMATION IN DATABASE
-        # -------------------------------------------------
-
-        cur.execute(
-            """
-            INSERT INTO results
-                (
-                    student_id,
-                    student_name,
-                    filename,
-                    original_filename,
-                    term
-                )
-            VALUES
-                (%s, %s, %s, %s, %s)
-            """,
-            (
-                student["id"],
-                student["name"],
-                unique_filename,
-                original_filename,
-                term
-            )
-        )
-
-        conn.commit()
-
-        flash(
-            f"Result uploaded successfully for "
-            f"{student['name']}."
-        )
-
-    except Exception as e:
-
-        conn.rollback()
-
-        print(
-            "UPLOAD RESULT ERROR:",
-            repr(e)
-        )
-
-        if storage_file_path:
-
-            delete_from_storage(
-                storage_file_path
-            )
-
-        flash(
-            "The result could not be uploaded."
-        )
-
-    finally:
-
-        conn.close()
-
-        # Delete temporary input file
-        if temporary_input:
-
-            try:
-                os.remove(
-                    temporary_input
-                )
-
-            except OSError:
-                pass
-
-        # Delete temporary PDF
-        if temporary_pdf:
-
-            try:
-                os.remove(
-                    temporary_pdf
-                )
-
-            except OSError:
-                pass
-
-    return redirect(
-        url_for("admin")
-    )
-
-@app.route(
-    "/admin/add-news",
-    methods=["POST"]
-)
-@admin_required
-def add_news():
-
-    title = request.form.get(
-        "title",
-        ""
-    ).strip()
-
-    content = request.form.get(
-        "content",
-        ""
-    ).strip()
-
-    if not title or not content:
-
-        flash(
-            "Enter both news title and content."
-        )
-
-        return redirect(
-            url_for("admin")
-        )
-
-    conn = get_db()
-
-    try:
-
-        cur = conn.cursor()
-
-        cur.execute(
-            """
-            INSERT INTO news
-                (
-                    title,
-                    content,
-                    date,
-                    admin
-                )
-            VALUES
-                (%s, %s, %s, %s)
-            """,
-            (
-                title,
-                content,
-                datetime.now().strftime(
-                    "%Y-%m-%d %H:%M"
-                ),
-                session["admin"]
-            )
-        )
-
-        conn.commit()
-
-        flash(
-            "School news published successfully."
-        )
-
-    except Exception as e:
-
-        conn.rollback()
-
-        print(
-            "ADD NEWS ERROR:",
-            repr(e)
-        )
-
-        flash(
-            "Could not publish news."
-        )
-
-    finally:
-        conn.close()
-
-    return redirect(
-        url_for("admin")
-    )
-
-
-@app.route(
-    "/admin/delete-news/<int:news_id>",
-    methods=["POST"]
-)
-@admin_required
-def delete_news(news_id):
-
-    conn = get_db()
-
-    try:
-
-        cur = conn.cursor()
-
-        cur.execute(
-            """
-            DELETE FROM news
-            WHERE id = %s
-            """,
-            (news_id,)
-        )
-
-        conn.commit()
-
-        flash(
-            "News deleted successfully."
-        )
-
-    except Exception as e:
-
-        conn.rollback()
-
-        print(
-            "DELETE NEWS ERROR:",
-            repr(e)
-        )
-
-        flash(
-            "Could not delete news."
-        )
-
-    finally:
-        conn.close()
-
-    return redirect(
-        url_for("admin")
-    )
-
-
-@app.route("/service-worker.js")
-def pwa_service_worker():
-    response = send_file(
-        os.path.join(app.static_folder, "service-worker.js"),
-        mimetype="application/javascript"
-    )
-    response.headers["Service-Worker-Allowed"] = "/"
-    response.headers["Cache-Control"] = "no-cache"
-    return response
-
-
-if __name__ == "__main__":
-    app.run(
-        host="0.0.0.0",
-        port=int(
-            os.environ.get(
-                "PORT",
-                5000
-            )
-        )
-    )
