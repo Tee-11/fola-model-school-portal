@@ -1360,45 +1360,64 @@ def note_file(subject_id):
     subject = get_note_for_viewer(subject_id)
     if not subject or not subject.get("note_path"):
         return ("Note not found.", 404)
+
     try:
         data = download_from_storage(subject["note_path"])
         filename = subject.get("note_filename") or "school-note"
-        extension = os.path.splitext(filename)[1].lower()
+        safe_name = secure_filename(filename) or "school-note"
+        extension = os.path.splitext(safe_name)[1].lower()
 
-        if extension in (".doc", ".docx"):
+        if extension not in {f".{ext}" for ext in ALLOWED_NOTE_EXTENSIONS}:
+            return ("This note file type is not supported.", 415)
+
+        if extension == ".pdf":
+            pdf_data = data
+            preview_name = safe_name
+        else:
+            # Convert supported office, spreadsheet, presentation and text
+            # documents to PDF so they can be viewed inside the portal.
             with tempfile.TemporaryDirectory() as temp_dir:
-                source_path = os.path.join(temp_dir, secure_filename(filename))
+                source_path = os.path.join(temp_dir, safe_name)
                 with open(source_path, "wb") as source:
                     source.write(data)
+
                 command = [
-                    "soffice", "--headless", "--convert-to", "pdf",
-                    "--outdir", temp_dir, source_path
+                    "soffice",
+                    "--headless",
+                    "--convert-to", "pdf",
+                    "--outdir", temp_dir,
+                    source_path
                 ]
-                subprocess.run(command, check=True, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=120)
+                subprocess.run(
+                    command,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=120
+                )
+
                 pdf_path = os.path.splitext(source_path)[0] + ".pdf"
                 if not os.path.isfile(pdf_path):
-                    return ("Word preview conversion failed.", 500)
+                    return ("Document preview conversion failed.", 500)
+
                 with open(pdf_path, "rb") as converted:
                     pdf_data = converted.read()
-            response = send_file(
-                io.BytesIO(pdf_data),
-                mimetype="application/pdf",
-                as_attachment=False,
-                download_name=os.path.splitext(filename)[0] + ".pdf"
-            )
-        elif extension == ".pdf":
-            response = send_file(
-                io.BytesIO(data),
-                mimetype="application/pdf",
-                as_attachment=False,
-                download_name=filename
-            )
-        else:
-            return ("Preview is available for PDF and Word documents only.", 415)
 
+            preview_name = os.path.splitext(safe_name)[0] + ".pdf"
+
+        response = send_file(
+            io.BytesIO(pdf_data),
+            mimetype="application/pdf",
+            as_attachment=False,
+            download_name=preview_name
+        )
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, no-store"
         return response
+
+    except subprocess.TimeoutExpired:
+        print("NOTE PREVIEW ERROR: document conversion timed out")
+        return ("This document took too long to prepare for viewing. Please try downloading it.", 500)
     except Exception as e:
         print("NOTE PREVIEW ERROR:", repr(e))
         return ("Could not display this note. Please try again later.", 500)
