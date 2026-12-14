@@ -947,25 +947,16 @@
                     required
                 >
 
-                <label>E-Note Link (optional)</label>
-
-                <input
-                    type="url"
-                    name="subject_link"
-                    placeholder="https://example.com/your-note"
-                >
-
-                <p class="hint">Or upload a note file instead of using a link.</p>
-
-                <label>Upload Note File (optional)</label>
+                <label>Upload Note (PDF)</label>
 
                 <input
                     type="file"
                     name="note_file"
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.xlsm,.ods,.csv,.txt"
+                    accept=".pdf,application/pdf"
+                    required
                 >
 
-                <p class="hint">Supported: PDF, Word, PowerPoint, Excel, ODS, CSV and TXT. Maximum file size: 25 MB.</p>
+                <p class="hint">Select a PDF note from your computer. Students and teachers will be able to read it directly inside the portal. Maximum file size: 25 MB.</p>
 
                 <label>Class</label>
 
