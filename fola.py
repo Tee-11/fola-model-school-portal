@@ -1667,6 +1667,74 @@ def view_result(result_id):
 
 
 
+@app.route("/upload-result", methods=["POST"])
+@admin_required
+def upload_result():
+    student_name = normalize_name(request.form.get("student_name", ""))
+    term = request.form.get("term", "").strip()
+    uploaded_file = request.files.get("result_file")
+
+    if not student_name or term not in TERMS:
+        flash("Enter the student's registered name and select a valid term.")
+        return redirect(url_for("admin"))
+
+    if not uploaded_file or not uploaded_file.filename:
+        flash("Choose a result file to upload.")
+        return redirect(url_for("admin"))
+
+    original_filename = secure_filename(uploaded_file.filename)
+    if not allowed_result_file(original_filename):
+        flash("This result file type is not supported.")
+        return redirect(url_for("admin"))
+
+    file_bytes = uploaded_file.read()
+    if not file_bytes:
+        flash("The selected result file is empty.")
+        return redirect(url_for("admin"))
+
+    extension = original_filename.rsplit(".", 1)[1].lower()
+    stored_filename = f"{uuid.uuid4().hex}.{extension}"
+    file_path = storage_path(stored_filename)
+    content_type = guess_type(original_filename)[0] or "application/octet-stream"
+
+    conn = get_db()
+    uploaded_to_storage = False
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, name FROM students WHERE LOWER(TRIM(name)) = LOWER(%s) LIMIT 1",
+            (student_name,)
+        )
+        student = cur.fetchone()
+
+        if not student:
+            flash("No registered student was found with that name.")
+            return redirect(url_for("admin"))
+
+        upload_to_storage(file_path, file_bytes, content_type)
+        uploaded_to_storage = True
+
+        cur.execute(
+            """
+            INSERT INTO results (student_id, student_name, filename, original_filename, term)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (student["id"], student["name"], stored_filename, original_filename, term)
+        )
+        conn.commit()
+        flash("Student result uploaded successfully.")
+    except Exception as e:
+        conn.rollback()
+        if uploaded_to_storage:
+            delete_from_storage(file_path)
+        print("UPLOAD RESULT ERROR:", repr(e))
+        flash("Could not upload the result. Please check the details and try again.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin"))
+
+
 @app.route(
     "/result-file/<path:filename>"
 )
