@@ -1363,18 +1363,41 @@ def note_file(subject_id):
 
     try:
         filename = subject.get("note_filename") or "school-note.pdf"
-        if not filename.lower().endswith(".pdf"):
-            return ("This older note is not a PDF. Please download it or ask the administrator to upload it again as a PDF.", 415)
-
         data = download_from_storage(subject["note_path"])
-        if not data or not data.startswith(b"%PDF-"):
-            return ("The stored note is not a valid PDF document.", 415)
+        if not data:
+            return ("The stored note is empty.", 415)
+
+        extension = os.path.splitext(filename)[1].lower()
+
+        if extension == ".pdf":
+            if not data.startswith(b"%PDF-"):
+                return ("The stored note is not a valid PDF document.", 415)
+            pdf_bytes = data
+
+        elif extension == ".docx":
+            with tempfile.TemporaryDirectory() as temp_dir:
+                input_path = os.path.join(temp_dir, "school-note.docx")
+                with open(input_path, "wb") as word_file:
+                    word_file.write(data)
+
+                pdf_path = convert_spreadsheet_to_pdf(input_path)
+                if not pdf_path or not os.path.exists(pdf_path):
+                    return ("Could not convert this Word document for preview. Please download the original file.", 500)
+
+                with open(pdf_path, "rb") as pdf_file:
+                    pdf_bytes = pdf_file.read()
+
+            if not pdf_bytes.startswith(b"%PDF-"):
+                return ("Word document conversion did not produce a valid PDF.", 500)
+
+        else:
+            return ("Unsupported note file type. Please upload a PDF or .docx file.", 415)
 
         response = send_file(
-            io.BytesIO(data),
+            io.BytesIO(pdf_bytes),
             mimetype="application/pdf",
             as_attachment=False,
-            download_name=secure_filename(filename) or "school-note.pdf"
+            download_name=(os.path.splitext(secure_filename(filename))[0] or "school-note") + ".pdf"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "private, no-store"
@@ -3249,7 +3272,7 @@ def add_subject():
         return redirect(url_for("admin", section="subjects"))
 
     if not uploaded_file or not uploaded_file.filename:
-        flash("Please select a PDF note file.")
+        flash("Please select a PDF or Word note file.")
         return redirect(url_for("admin", section="subjects"))
 
     if class_name not in CLASSES:
@@ -3269,8 +3292,9 @@ def add_subject():
         return redirect(url_for("admin", section="subjects"))
 
     note_filename = secure_filename(uploaded_file.filename)
-    if not note_filename.lower().endswith(".pdf"):
-        flash("Please upload a PDF file. Convert Word documents to PDF before uploading.")
+    extension = os.path.splitext(note_filename)[1].lower()
+    if extension not in (".pdf", ".docx"):
+        flash("Please upload a PDF or Word document (.docx).")
         return redirect(url_for("admin", section="subjects"))
 
     file_bytes = uploaded_file.read()
@@ -3278,15 +3302,30 @@ def add_subject():
         flash("The selected note file is empty.")
         return redirect(url_for("admin", section="subjects"))
 
-    if not file_bytes.startswith(b"%PDF-"):
+    if extension == ".pdf" and not file_bytes.startswith(b"%PDF-"):
         flash("The selected file is not a valid PDF document.")
         return redirect(url_for("admin", section="subjects"))
 
-    note_path = f"notes/{uuid.uuid4().hex}.pdf"
+    if extension == ".docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as docx_file:
+                if "word/document.xml" not in docx_file.namelist():
+                    raise ValueError("Missing Word document content")
+                if docx_file.testzip() is not None:
+                    raise ValueError("Damaged Word document")
+        except Exception:
+            flash("The selected file is not a valid .docx Word document.")
+            return redirect(url_for("admin", section="subjects"))
+
+    note_path = f"notes/{uuid.uuid4().hex}{extension}"
     conn = get_db()
 
     try:
-        upload_to_storage(note_path, file_bytes, "application/pdf")
+        content_type = (
+            "application/pdf" if extension == ".pdf"
+            else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        upload_to_storage(note_path, file_bytes, content_type)
 
         cur = conn.cursor()
         cur.execute(
@@ -3298,7 +3337,7 @@ def add_subject():
             (subject_name, None, class_name, department, term, note_path, note_filename)
         )
         conn.commit()
-        flash("Subject and PDF note uploaded successfully.")
+        flash("Subject and note uploaded successfully.")
     except Exception as e:
         conn.rollback()
         delete_from_storage(note_path)
