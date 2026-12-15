@@ -3309,5 +3309,135 @@ def add_subject():
 
     return redirect(url_for("admin", section="subjects"))
 
+
+@app.route("/admin/delete-subject/<int:subject_id>", methods=["POST"])
+@admin_required
+def delete_subject(subject_id):
+    conn = get_db()
+    note_path = None
+
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, note_path, class_name, department, subject_name
+            FROM subjects
+            WHERE id = %s
+            LIMIT 1
+            """,
+            (subject_id,)
+        )
+        subject = cur.fetchone()
+
+        if not subject:
+            flash("Subject not found.")
+            return redirect(url_for("admin", section="subjects"))
+
+        note_path = subject["note_path"]
+
+        cur.execute(
+            "DELETE FROM subjects WHERE id = %s",
+            (subject_id,)
+        )
+
+        cur.execute(
+            """
+            SELECT 1 FROM subjects
+            WHERE class_name = %s
+              AND department = %s
+              AND subject_name = %s
+            LIMIT 1
+            """,
+            (subject["class_name"], subject["department"], subject["subject_name"])
+        )
+        subject_still_exists = cur.fetchone()
+
+        if not subject_still_exists:
+            cur.execute(
+                """
+                DELETE FROM teacher_score_access
+                WHERE class_name = %s
+                  AND department = %s
+                  AND subject_name = %s
+                """,
+                (subject["class_name"], subject["department"], subject["subject_name"])
+            )
+
+        conn.commit()
+
+        if note_path:
+            delete_from_storage(note_path)
+
+        flash("Subject deleted successfully.")
+
+    except Exception as e:
+        conn.rollback()
+        print("DELETE SUBJECT ERROR:", repr(e))
+        flash("Could not delete the subject. Please try again.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin", section="subjects"))
+
+
+@app.route("/admin/add-news", methods=["POST"])
+@admin_required
+def add_news():
+    title = request.form.get("title", "").strip()
+    content = request.form.get("content", "").strip()
+
+    if not title or not content:
+        flash("Enter both a news title and the news content.")
+        return redirect(url_for("admin", section="news"))
+
+    news_date = datetime.now().strftime("%Y-%m-%d")
+    published_by = session.get("admin") or ADMIN_NAME
+    conn = get_db()
+
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO news (title, content, date, admin)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (title, content, news_date, published_by)
+        )
+        conn.commit()
+        flash("School news published successfully.")
+    except Exception as e:
+        conn.rollback()
+        print("ADD NEWS ERROR:", repr(e))
+        flash("Could not publish the news. Please try again.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin", section="news"))
+
+
+@app.route("/admin/delete-news/<int:news_id>", methods=["POST"])
+@admin_required
+def delete_news(news_id):
+    conn = get_db()
+
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM news WHERE id = %s", (news_id,))
+
+        if cur.rowcount == 0:
+            flash("News item not found.")
+        else:
+            conn.commit()
+            flash("News item deleted successfully.")
+    except Exception as e:
+        conn.rollback()
+        print("DELETE NEWS ERROR:", repr(e))
+        flash("Could not delete the news item. Please try again.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin", section="news"))
+
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
