@@ -792,7 +792,7 @@ def convert_spreadsheet_to_pdf(input_path):
         .ods
     """
 
-    output_directory = tempfile.gettempdir()
+    output_directory = os.path.dirname(os.path.abspath(input_path))
 
     base_name = os.path.splitext(
         os.path.basename(input_path)
