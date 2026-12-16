@@ -3419,6 +3419,105 @@ def delete_subject(subject_id):
     return redirect(url_for("admin", section="subjects"))
 
 
+@app.route("/admin/delete-subjects", methods=["POST"])
+@admin_required
+def delete_subjects():
+    raw_ids = request.form.getlist("subject_ids")
+    subject_ids = []
+
+    for value in raw_ids:
+        try:
+            subject_id = int(value)
+            if subject_id > 0 and subject_id not in subject_ids:
+                subject_ids.append(subject_id)
+        except (TypeError, ValueError):
+            continue
+
+    if not subject_ids:
+        flash("Select at least one subject to delete.")
+        return redirect(url_for("admin", section="subjects"))
+
+    conn = get_db()
+    note_paths = []
+    deleted_count = 0
+
+    try:
+        cur = conn.cursor()
+        placeholders = ", ".join(["%s"] * len(subject_ids))
+        cur.execute(
+            f"""
+            SELECT id, note_path, class_name, department, subject_name
+            FROM subjects
+            WHERE id IN ({placeholders})
+            """,
+            tuple(subject_ids)
+        )
+        selected_subjects = cur.fetchall()
+
+        if not selected_subjects:
+            flash("No matching subjects were found.")
+            return redirect(url_for("admin", section="subjects"))
+
+        note_paths = [
+            row["note_path"] for row in selected_subjects
+            if row.get("note_path")
+        ]
+
+        found_ids = [row["id"] for row in selected_subjects]
+        delete_placeholders = ", ".join(["%s"] * len(found_ids))
+        cur.execute(
+            f"DELETE FROM subjects WHERE id IN ({delete_placeholders})",
+            tuple(found_ids)
+        )
+        deleted_count = cur.rowcount
+
+        affected_subjects = {
+            (row["class_name"], row["department"], row["subject_name"])
+            for row in selected_subjects
+        }
+
+        for class_name, department, subject_name in affected_subjects:
+            cur.execute(
+                """
+                SELECT 1 FROM subjects
+                WHERE class_name = %s
+                  AND department = %s
+                  AND subject_name = %s
+                LIMIT 1
+                """,
+                (class_name, department, subject_name)
+            )
+            if not cur.fetchone():
+                cur.execute(
+                    """
+                    DELETE FROM teacher_score_access
+                    WHERE class_name = %s
+                      AND department = %s
+                      AND subject_name = %s
+                    """,
+                    (class_name, department, subject_name)
+                )
+
+        conn.commit()
+
+        for note_path in set(note_paths):
+            try:
+                delete_from_storage(note_path)
+            except Exception as storage_error:
+                print("BULK DELETE NOTE STORAGE ERROR:", repr(storage_error))
+
+        flash(f"Successfully deleted {deleted_count} subject record(s).")
+
+    except Exception as e:
+        conn.rollback()
+        print("BULK DELETE SUBJECTS ERROR:", repr(e))
+        flash("Could not delete the selected subjects. Please try again.")
+    finally:
+        conn.close()
+
+    return redirect(url_for("admin", section="subjects"))
+
+
 @app.route("/admin/add-news", methods=["POST"])
 @admin_required
 def add_news():
