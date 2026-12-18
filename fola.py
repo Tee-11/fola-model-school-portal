@@ -3577,5 +3577,203 @@ def delete_news(news_id):
     return redirect(url_for("admin", section="news"))
 
 
+
+# ---------------- FOLA AI TUTOR (NO PAID AI API) ----------------
+import re
+import html
+from html.parser import HTMLParser
+from urllib.parse import quote_plus, urlparse, parse_qs
+from urllib.request import Request, urlopen
+
+
+def extract_note_text(filename, file_bytes):
+    """Extract readable text from supported uploaded school-note formats."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    pieces = []
+
+    if ext == ".pdf":
+        reader = PdfReader(io.BytesIO(file_bytes))
+        pieces = [page.extract_text() or "" for page in reader.pages]
+    elif ext == ".docx":
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+            root = ET.fromstring(archive.read("word/document.xml"))
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        pieces = [" ".join(node.itertext()) for node in root.findall(".//w:p", ns)]
+    elif ext == ".pptx":
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+            slides = sorted(
+                [n for n in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)],
+                key=lambda n: int(re.search(r"slide(\d+)", n).group(1))
+            )
+            for slide in slides:
+                root = ET.fromstring(archive.read(slide))
+                pieces.append(" ".join(t.text or "" for t in root.iter() if t.tag.endswith("}t")))
+    elif ext in {".txt", ".csv"}:
+        return file_bytes.decode("utf-8-sig", errors="replace")
+    elif ext in {".xlsx", ".xlsm"}:
+        workbook = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+        for sheet in workbook.worksheets:
+            for row in sheet.iter_rows(values_only=True):
+                pieces.append(" ".join(str(v) for v in row if v is not None))
+    elif ext == ".ods":
+        sheets = read_ods(file_bytes)
+        for rows in sheets.values():
+            for row in rows:
+                pieces.append(" ".join(str(v) for v in row if v is not None))
+    else:
+        return ""
+
+    return "\n".join(pieces)
+
+
+def _tokens(value):
+    return set(re.findall(r"[a-z0-9]{2,}", (value or "").lower()))
+
+
+def search_uploaded_notes(question, limit=5):
+    """Search notes across every class, department and term."""
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, subject_name, class_name, department, term,
+                   note_path, note_filename
+            FROM subjects
+            WHERE note_path IS NOT NULL AND TRIM(note_path) <> ''
+            ORDER BY id DESC
+            LIMIT 60
+        """)
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    question_terms = _tokens(question)
+    matches = []
+    for row in rows:
+        try:
+            data = download_from_storage(row["note_path"])
+            if not data:
+                continue
+            text_content = extract_note_text(row.get("note_filename") or "", data)
+            if not text_content.strip():
+                continue
+
+            paragraphs = [p.strip() for p in re.split(r"[\r\n]+", text_content) if len(p.strip()) > 35]
+            for paragraph in paragraphs:
+                terms = _tokens(paragraph)
+                overlap = len(question_terms & terms)
+                if overlap:
+                    score = overlap / max(1, len(question_terms))
+                    matches.append({
+                        "score": score,
+                        "excerpt": paragraph[:1100],
+                        "subject": row["subject_name"],
+                        "class_name": row["class_name"],
+                        "department": row["department"],
+                        "term": row["term"],
+                        "filename": row.get("note_filename") or "Uploaded note"
+                    })
+        except Exception as exc:
+            print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
+
+    matches.sort(key=lambda item: item["score"], reverse=True)
+    return [item for item in matches[:limit] if item["score"] >= 0.12]
+
+
+class _GoogleResultParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.results = []
+        self.current = None
+        self.in_anchor = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a":
+            href = attrs.get("href", "")
+            if href.startswith("/url?"):
+                parsed = parse_qs(urlparse(href).query)
+                href = (parsed.get("q") or [""])[0]
+            if href.startswith("http") and "google.com" not in urlparse(href).netloc:
+                self.current = {"url": href, "title": ""}
+                self.in_anchor = True
+
+    def handle_data(self, data):
+        if self.in_anchor and self.current:
+            self.current["title"] += data
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.in_anchor and self.current:
+            title = " ".join(self.current["title"].split())
+            if len(title) > 8 and not any(x["url"] == self.current["url"] for x in self.results):
+                self.current["title"] = title[:180]
+                self.results.append(self.current)
+            self.current = None
+            self.in_anchor = False
+
+
+def search_google_web(question, limit=5):
+    """Try Google web search without an API key; use a free web-search fallback if blocked."""
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; FolaSchoolTutor/1.0)"}
+    google_url = "https://www.google.com/search?q=" + quote_plus(question + " education")
+    try:
+        req = Request(google_url, headers=headers)
+        with urlopen(req, timeout=8) as response:
+            page = response.read(1500000).decode("utf-8", errors="replace")
+        parser = _GoogleResultParser()
+        parser.feed(page)
+        if parser.results:
+            return parser.results[:limit]
+    except Exception as exc:
+        print("GOOGLE SEARCH UNAVAILABLE:", repr(exc))
+
+    # Google may block automated requests. DuckDuckGo provides a no-key fallback.
+    try:
+        url = "https://html.duckduckgo.com/html/?q=" + quote_plus(question + " education")
+        req = Request(url, headers=headers)
+        with urlopen(req, timeout=8) as response:
+            page = response.read(1500000).decode("utf-8", errors="replace")
+        parser = _GoogleResultParser()
+        parser.feed(page)
+        return parser.results[:limit]
+    except Exception as exc:
+        print("WEB SEARCH ERROR:", repr(exc))
+        return []
+
+
+@app.route("/ai-tutor", methods=["GET", "POST"])
+@student_or_teacher_required
+def ai_tutor():
+    answers = []
+    question = ""
+    source_type = ""
+    search_error = ""
+
+    if request.method == "POST":
+        question = request.form.get("question", "").strip()
+        if len(question) < 3:
+            search_error = "Please enter a question with at least 3 characters."
+        elif len(question) > 500:
+            search_error = "Please keep your question under 500 characters."
+        else:
+            answers = search_uploaded_notes(question)
+            if answers:
+                source_type = "school_notes"
+            else:
+                answers = search_google_web(question)
+                source_type = "web" if answers else ""
+                if not answers:
+                    search_error = "No results were found. Please try rephrasing your question."
+
+    return render_template(
+        "ai_tutor.html",
+        question=question,
+        answers=answers,
+        source_type=source_type,
+        search_error=search_error
+    )
+
+# ---------------- END FOLA AI TUTOR ----------------
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
