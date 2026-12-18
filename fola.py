@@ -3620,6 +3620,22 @@ def extract_note_text(filename, file_bytes):
         for rows in sheets.values():
             for row in rows:
                 pieces.append(" ".join(str(v) for v in row if v is not None))
+    elif ext in {".doc", ".ppt", ".xls"}:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = os.path.join(temp_dir, "uploaded-note" + ext)
+            with open(input_path, "wb") as note_file:
+                note_file.write(file_bytes)
+            completed = subprocess.run(
+                ["soffice", "--headless", "--convert-to", "txt:Text", "--outdir", temp_dir, input_path],
+                capture_output=True,
+                text=True,
+                timeout=25
+            )
+            output_path = os.path.join(temp_dir, "uploaded-note.txt")
+            if completed.returncode != 0 or not os.path.exists(output_path):
+                return ""
+            with open(output_path, "r", encoding="utf-8", errors="replace") as text_file:
+                return text_file.read()
     else:
         return ""
 
