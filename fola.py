@@ -3686,21 +3686,31 @@ class _GoogleResultParser(HTMLParser):
         self.results = []
         self.current = None
         self.in_anchor = False
+        self.in_snippet = False
+        self.snippet_target = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        classes = attrs.get("class", "")
+        if tag in {"div", "span"} and (
+            "VwiC3b" in classes or "IsZvec" in classes or "result__snippet" in classes
+        ) and self.results:
+            self.in_snippet = True
+            self.snippet_target = self.results[-1]
         if tag == "a":
             href = attrs.get("href", "")
             if href.startswith("/url?"):
                 parsed = parse_qs(urlparse(href).query)
                 href = (parsed.get("q") or [""])[0]
             if href.startswith("http") and "google.com" not in urlparse(href).netloc:
-                self.current = {"url": href, "title": ""}
+                self.current = {"url": href, "title": "", "snippet": ""}
                 self.in_anchor = True
 
     def handle_data(self, data):
         if self.in_anchor and self.current:
             self.current["title"] += data
+        elif self.in_snippet and self.snippet_target is not None:
+            self.snippet_target["snippet"] += data
 
     def handle_endtag(self, tag):
         if tag == "a" and self.in_anchor and self.current:
@@ -3710,6 +3720,9 @@ class _GoogleResultParser(HTMLParser):
                 self.results.append(self.current)
             self.current = None
             self.in_anchor = False
+        if tag in {"div", "span"} and self.in_snippet:
+            self.in_snippet = False
+            self.snippet_target = None
 
 
 def search_google_web(question, limit=5):
