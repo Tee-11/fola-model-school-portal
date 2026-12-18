@@ -37,28 +37,28 @@
 
     {% if answers and source_type == "school_notes" %}
     <section class="tutor-card">
-        <h2>Found in uploaded school notes</h2>
-        <p>The following passages matched your question. The search includes notes from all available classes.</p>
-        {% for item in answers %}
-        <article class="tutor-result">
-            <strong>{{ item.subject }}</strong>
-            <div class="tutor-meta">{{ item.class_name }} · {{ item.department }} · {{ item.term }} · {{ item.filename }}</div>
-            <p>{{ item.excerpt }}</p>
-        </article>
-        {% endfor %}
+        <h2>Answer</h2>
+        <p style="font-size:18px;line-height:1.8">{{ answers[0].answer_text }}</p>
+        <div class="tutor-meta">
+            Source: {{ answers[0].subject }} · {{ answers[0].class_name }} · {{ answers[0].department }} · {{ answers[0].term }}
+        </div>
     </section>
     {% elif answers and source_type == "web" %}
     <section class="tutor-card">
-        <h2>School notes did not contain a clear match</h2>
-        <p>Here are web search results. Open the sources to read and verify the information.</p>
-        {% for item in answers %}
-        <article class="tutor-result">
-            <strong>{{ item.title }}</strong>
-            {% if item.snippet %}<p>{{ item.snippet }}</p>{% endif %}
-            <p><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.url }}</a></p>
-        </article>
+        <h2>Answer</h2>
+        {% if answers[0].snippet %}
+        <p style="font-size:18px;line-height:1.8">{{ answers[0].snippet }}</p>
+        {% else %}
+        <p>Open the source below to read the answer.</p>
+        {% endif %}
+        <div class="tutor-meta">Source: Web search · {{ answers[0].title }}</div>
+        <p><a href="{{ answers[0].url }}" target="_blank" rel="noopener noreferrer">Read the source</a></p>
+        {% if answers|length > 1 %}
+        <h3>Other useful sources</h3>
+        {% for item in answers[1:] %}
+        <p><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a></p>
         {% endfor %}
-        <p class="tutor-meta">Google is tried first. If Google does not return readable results, the tutor retrieves an article extract from Wikipedia.</p>
+        {% endif %}
     </section>
     {% endif %}
 </div>
