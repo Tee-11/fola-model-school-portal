@@ -3641,7 +3641,6 @@ def search_uploaded_notes(question, limit=5):
             FROM subjects
             WHERE note_path IS NOT NULL AND TRIM(note_path) <> ''
             ORDER BY id DESC
-            LIMIT 60
         """)
         rows = cur.fetchall()
     finally:
