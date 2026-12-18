@@ -1,4 +1,5 @@
 import os
+import json
 import io
 import csv
 import tempfile
@@ -3643,7 +3644,8 @@ def extract_note_text(filename, file_bytes):
 
 
 def _tokens(value):
-    return set(re.findall(r"[a-z0-9]{2,}", (value or "").lower()))
+    stop_words = {"what","is","are","was","were","the","a","an","of","in","on","to","for","and","or","by","with","from","explain","define","describe","tell","me","about","please","can","you","give","show","how","does","do","it"}
+    return {word for word in re.findall(r"[a-z0-9]{2,}", (value or "").lower()) if word not in stop_words}
 
 
 def search_uploaded_notes(question, limit=5):
@@ -3663,6 +3665,8 @@ def search_uploaded_notes(question, limit=5):
         conn.close()
 
     question_terms = _tokens(question)
+    if not question_terms:
+        return []
     matches = []
     for row in rows:
         try:
@@ -3679,6 +3683,9 @@ def search_uploaded_notes(question, limit=5):
                 overlap = len(question_terms & terms)
                 if overlap:
                     score = overlap / max(1, len(question_terms))
+                    minimum_overlap = 1 if len(question_terms) == 1 else 2
+                    if overlap < minimum_overlap or score < 0.35:
+                        continue
                     matches.append({
                         "score": score,
                         "excerpt": paragraph[:1100],
@@ -3692,7 +3699,7 @@ def search_uploaded_notes(question, limit=5):
             print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
 
     matches.sort(key=lambda item: item["score"], reverse=True)
-    return [item for item in matches[:limit] if item["score"] >= 0.12]
+    return [item for item in matches[:limit] if item["score"] >= 0.35]
 
 
 class _GoogleResultParser(HTMLParser):
@@ -3740,6 +3747,37 @@ class _GoogleResultParser(HTMLParser):
             self.snippet_target = None
 
 
+def search_wikipedia_web(question, limit=3):
+    """Fetch article extracts from Wikipedia's free public search API."""
+    try:
+        search_url = "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=3&srsearch=" + quote_plus(question)
+        req = Request(search_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
+        with urlopen(req, timeout=10) as response:
+            payload = json.loads(response.read(1000000).decode("utf-8", errors="replace"))
+        results = []
+        for hit in payload.get("query", {}).get("search", [])[:limit]:
+            title = hit.get("title", "").strip()
+            if not title:
+                continue
+            summary_url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&format=json&redirects=1&titles=" + quote_plus(title)
+            summary_req = Request(summary_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
+            with urlopen(summary_req, timeout=10) as response:
+                data = json.loads(response.read(1200000).decode("utf-8", errors="replace"))
+            pages = data.get("query", {}).get("pages", {})
+            page = next(iter(pages.values()), {})
+            extract = re.sub(r"\\s+", " ", page.get("extract", "")).strip()
+            if extract:
+                results.append({
+                    "title": page.get("title", title),
+                    "url": "https://en.wikipedia.org/wiki/" + quote_plus(title.replace(" ", "_")),
+                    "snippet": extract[:1800]
+                })
+        return results
+    except Exception as exc:
+        print("WIKIPEDIA SEARCH ERROR:", repr(exc))
+        return []
+
+
 def search_google_web(question, limit=5):
     """Try Google web search without an API key; use a free web-search fallback if blocked."""
     headers = {"User-Agent": "Mozilla/5.0 (compatible; FolaSchoolTutor/1.0)"}
@@ -3750,8 +3788,9 @@ def search_google_web(question, limit=5):
             page = response.read(1500000).decode("utf-8", errors="replace")
         parser = _GoogleResultParser()
         parser.feed(page)
-        if parser.results:
-            return parser.results[:limit]
+        useful_results = [item for item in parser.results if len((item.get("snippet") or "").strip()) >= 45]
+        if useful_results:
+            return useful_results[:limit]
     except Exception as exc:
         print("GOOGLE SEARCH UNAVAILABLE:", repr(exc))
 
@@ -3763,10 +3802,14 @@ def search_google_web(question, limit=5):
             page = response.read(1500000).decode("utf-8", errors="replace")
         parser = _GoogleResultParser()
         parser.feed(page)
-        return parser.results[:limit]
+        useful_results = [item for item in parser.results if len((item.get("snippet") or "").strip()) >= 45]
+        if useful_results:
+            return useful_results[:limit]
     except Exception as exc:
         print("WEB SEARCH ERROR:", repr(exc))
-        return []
+
+    # If search engines block automated requests, fetch a readable article extract.
+    return search_wikipedia_web(question, limit=3)
 
 
 @app.route("/ai-tutor", methods=["GET", "POST"])
