@@ -2,81 +2,114 @@
 
 {% block content %}
 <style>
-.tutor-wrap{max-width:900px;margin:24px auto}
-.tutor-card{background:#fff;padding:24px;border-radius:14px;box-shadow:0 4px 16px rgba(0,0,0,.07);margin-bottom:18px}
-.tutor-card h1,.tutor-card h2{color:#0b1f3a;margin-bottom:12px}
-.tutor-form textarea{width:100%;min-height:110px;padding:13px;border:1px solid #cbd5e1;border-radius:9px;font:inherit;resize:vertical}
-.tutor-form button{margin-top:12px;background:#0b1f3a;color:#fff;border:0;border-radius:8px;padding:12px 20px;font-weight:bold;cursor:pointer}
-.tutor-note{background:#eef6ff;padding:12px;border-radius:8px;color:#24496d;line-height:1.6}
-.tutor-error{background:#fff0f0;color:#9b1c1c;padding:12px;border-radius:8px}
-.tutor-result{border:1px solid #e1e7ef;border-radius:10px;padding:16px;margin-top:13px}
-.tutor-result{font-size:18px;line-height:1.8;color:#172033}
-.tutor-result p{line-height:1.8;margin:0 0 16px}
-.tutor-result h1,.tutor-result h2,.tutor-result h3,.tutor-result h4{color:#0b1f3a;line-height:1.35;margin:22px 0 10px}
-.tutor-result ul,.tutor-result ol{padding-left:28px;margin:10px 0 18px}
-.tutor-result li{margin:7px 0;line-height:1.7}
-.tutor-result blockquote{border-left:3px solid #cbd5e1;padding-left:14px;color:#475569}
-.tutor-result table{border-collapse:collapse;width:100%;margin:14px 0}
-.tutor-result th,.tutor-result td{border:1px solid #dbe2ea;padding:8px;text-align:left}
-.tutor-meta{font-size:13px;color:#64748b;margin:7px 0 10px}
-.tutor-result a{color:#145da0;overflow-wrap:anywhere}
+.tutor-shell{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;max-width:1250px;margin:18px auto;min-height:calc(100vh - 150px)}
+.tutor-sidebar{background:#0f172a;color:#fff;border-radius:14px;padding:14px;display:flex;flex-direction:column;min-height:620px}
+.tutor-new{display:block;width:100%;padding:12px;border:1px solid #64748b;border-radius:9px;background:#1e293b;color:#fff;font-weight:700;cursor:pointer;margin-bottom:16px}
+.tutor-history-label{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#94a3b8;margin:6px 8px 10px}
+.tutor-chat-list{overflow-y:auto;display:flex;flex-direction:column;gap:5px}
+.tutor-chat-link{display:block;padding:10px;border-radius:8px;color:#e2e8f0;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.tutor-chat-link:hover,.tutor-chat-link.active{background:#334155;color:#fff}
+.tutor-main{background:#fff;border:1px solid #e2e8f0;border-radius:14px;display:flex;flex-direction:column;min-height:620px;overflow:hidden}
+.tutor-main-head{padding:18px 22px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.tutor-main-head h1{font-size:20px;margin:0;color:#0f172a}
+.tutor-head-actions{display:flex;gap:8px;align-items:center}
+.tutor-small-btn{border:1px solid #cbd5e1;background:#fff;color:#334155;padding:7px 10px;border-radius:7px;cursor:pointer;font-size:13px}
+.tutor-delete{color:#b91c1c}
+.tutor-messages{flex:1;padding:24px;overflow-y:auto;display:flex;flex-direction:column;gap:22px}
+.tutor-empty{margin:auto;text-align:center;max-width:520px;color:#475569}
+.tutor-empty h2{font-size:27px;color:#0f172a;margin-bottom:10px}
+.tutor-message{max-width:850px;width:100%;margin:0 auto;line-height:1.75;font-size:16px;overflow-wrap:anywhere}
+.tutor-message.user{background:#f1f5f9;padding:13px 16px;border-radius:14px;max-width:720px;margin-left:auto;white-space:pre-wrap}
+.tutor-message.assistant{color:#172033}
+.tutor-message.assistant p{margin:0 0 14px}
+.tutor-message.assistant h1,.tutor-message.assistant h2,.tutor-message.assistant h3{color:#0b1f3a;margin:20px 0 9px}
+.tutor-message.assistant ul,.tutor-message.assistant ol{padding-left:26px;margin:8px 0 16px}
+.tutor-message.assistant li{margin:6px 0}
+.tutor-message.assistant table{border-collapse:collapse;width:100%;margin:12px 0}
+.tutor-message.assistant th,.tutor-message.assistant td{border:1px solid #dbe2ea;padding:8px;text-align:left}
+.tutor-message.assistant blockquote{border-left:3px solid #cbd5e1;padding-left:14px;color:#475569}
+.tutor-compose{padding:16px 20px;border-top:1px solid #e2e8f0;background:#fff}
+.tutor-compose textarea{display:block;width:100%;min-height:65px;max-height:180px;resize:vertical;border:1px solid #cbd5e1;border-radius:12px;padding:13px;font:inherit}
+.tutor-compose button{margin-top:9px;background:#0b1f3a;color:#fff;border:0;border-radius:8px;padding:10px 17px;font-weight:700;cursor:pointer}
+.tutor-error{margin:12px 20px 0;padding:11px;background:#fff0f0;color:#9b1c1c;border-radius:8px}
+@media(max-width:760px){
+ .tutor-shell{grid-template-columns:1fr;margin:8px auto;gap:10px}
+ .tutor-sidebar{min-height:0;padding:10px}
+ .tutor-chat-list{max-height:135px}
+ .tutor-main{min-height:70vh}
+ .tutor-main-head{padding:13px}
+ .tutor-messages{padding:16px}
+ .tutor-compose{padding:12px}
+ .tutor-head-actions .rename-form{display:none}
+}
 </style>
 
-<div class="tutor-wrap">
-    <section class="tutor-card">
-        <h1>Fola AI Tutor</h1>
-        <p>Ask a school question. Fola searches uploaded notes across every class, department and term, then uses Gemini to generate a clear explanation. Relevant uploaded notes are provided to Gemini to help ground its answer.</p>
-        <br>
-        <div class="tutor-note">
-            Fola AI Tutor uses Gemini to generate explanations. It checks uploaded school notes first and shares only relevant note extracts with Gemini when available. If Gemini is unavailable, Fola can fall back to matching notes or its existing free research system.
-        </div>
-        <br>
-        <form class="tutor-form" method="POST" action="{{ url_for('ai_tutor') }}">
-            <label for="question"><strong>Your question</strong></label>
-            <textarea id="question" name="question" maxlength="500" required placeholder="Example: Explain photosynthesis and give its importance.">{{ question }}</textarea>
-            <button type="submit">Ask Fola AI Tutor</button>
+<div class="tutor-shell">
+    <aside class="tutor-sidebar">
+        <form method="POST" action="{{ url_for('ai_tutor_new_chat') }}">
+            <button class="tutor-new" type="submit">＋ New chat</button>
         </form>
-    </section>
+        <div class="tutor-history-label">Your conversations</div>
+        <nav class="tutor-chat-list">
+            {% for chat in chats %}
+            <a class="tutor-chat-link {% if active_chat and chat.id == active_chat.id %}active{% endif %}" href="{{ url_for('ai_tutor_chat', chat_id=chat.id) }}" title="{{ chat.title }}">{{ chat.title }}</a>
+            {% else %}
+            <p style="font-size:13px;color:#94a3b8;padding:8px">Your chats will appear here.</p>
+            {% endfor %}
+        </nav>
+    </aside>
 
-    {% if search_error %}
-    <div class="tutor-error">{{ search_error }}</div>
-    {% endif %}
+    <section class="tutor-main">
+        <header class="tutor-main-head">
+            <h1>{% if active_chat %}{{ active_chat.title }}{% else %}Fola AI Tutor{% endif %}</h1>
+            {% if active_chat %}
+            <div class="tutor-head-actions">
+                <form class="rename-form" method="POST" action="{{ url_for('ai_tutor_rename_chat', chat_id=active_chat.id) }}">
+                    <input name="title" maxlength="80" required aria-label="New conversation title" placeholder="Rename chat" style="width:125px;padding:7px;border:1px solid #cbd5e1;border-radius:7px">
+                    <button class="tutor-small-btn" type="submit">Rename</button>
+                </form>
+                <form method="POST" action="{{ url_for('ai_tutor_delete_chat', chat_id=active_chat.id) }}" onsubmit="return confirm('Delete this conversation and all its messages?')">
+                    <button class="tutor-small-btn tutor-delete" type="submit">Delete</button>
+                </form>
+            </div>
+            {% endif %}
+        </header>
 
-    {% if answers and source_type == "school_notes" %}
-    <section class="tutor-card">
-        <h2>Answer</h2>
-        <p style="font-size:18px;line-height:1.8">{{ answers[0].answer_text }}</p>
-        <div class="tutor-meta">
-            Source: {{ answers[0].subject }} · {{ answers[0].class_name }} · {{ answers[0].department }} · {{ answers[0].term }}
+        {% if search_error %}<div class="tutor-error">{{ search_error }}</div>{% endif %}
+
+        <div class="tutor-messages" id="tutor-messages">
+            {% if messages %}
+                {% for message in messages %}
+                {% if message.role == "user" %}
+                <div class="tutor-message user">{{ message.content }}</div>
+                {% else %}
+                <div class="tutor-message assistant">{{ message.html|safe }}</div>
+                {% endif %}
+                {% endfor %}
+            {% else %}
+                <div class="tutor-empty">
+                    <h2>What would you like to learn?</h2>
+                    <p>Ask Fola a school question. Your conversation will be saved so you can return and continue later.</p>
+                </div>
+            {% endif %}
         </div>
-    </section>
-    {% elif answers and source_type == "gemini" %}
-    <section class="tutor-card">
-        <h2>Answer</h2>
-        <div class="tutor-result">
-            {{ answers[0].snippet_html|safe }}
+
+        {% if active_chat %}
+        <form class="tutor-compose" method="POST" action="{{ url_for('ai_tutor_chat', chat_id=active_chat.id) }}">
+            <textarea name="question" maxlength="500" required placeholder="Message Fola AI Tutor..."></textarea>
+            <button type="submit">Send message</button>
+        </form>
+        {% else %}
+        <div class="tutor-compose">
+            <p style="margin:0;color:#64748b;text-align:center">Select <strong>New chat</strong> to begin a conversation.</p>
         </div>
-    </section>
-    {% elif answers and source_type == "web" %}
-    <section class="tutor-card">
-        <h2>Answer</h2>
-        {% if answers[0].snippet %}
-        <p style="font-size:18px;line-height:1.8">{{ answers[0].snippet }}</p>
-        {% else %}
-        <p>Open the source below to read the answer.</p>
-        {% endif %}
-        <div class="tutor-meta">Source: Free multi-source research · {{ answers[0].title }}</div>
-        {% if answers[0].sources %}
-        <h3>Sources and further reading</h3>
-        <ul>
-        {% for item in answers[0].sources %}
-            <li><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.title }}</a> <span class="tutor-meta">({{ item.provider }})</span></li>
-        {% endfor %}
-        </ul>
-        {% else %}
-        <p><a href="{{ answers[0].url }}" target="_blank" rel="noopener noreferrer">Read the source</a></p>
         {% endif %}
     </section>
-    {% endif %}
 </div>
+<script>
+document.addEventListener("DOMContentLoaded",function(){
+ const box=document.getElementById("tutor-messages");
+ if(box) box.scrollTop=box.scrollHeight;
+});
+</script>
 {% endblock %}
