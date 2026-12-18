@@ -3775,6 +3775,7 @@ class _GoogleResultParser(HTMLParser):
             title = " ".join(self.current["title"].split())
             if len(title) > 8 and not any(x["url"] == self.current["url"] for x in self.results):
                 self.current["title"] = title[:180]
+                self.current["snippet"] = self.current["snippet"][:650]
                 self.results.append(self.current)
             self.current = None
             self.in_anchor = False
@@ -3786,8 +3787,8 @@ class _GoogleResultParser(HTMLParser):
 def _make_concise_web_answer(question, article_text):
     """Select a few useful sentences instead of displaying a whole article."""
     sentences = [
-        re.sub(r"\\s+", " ", part).strip()
-        for part in re.split(r"(?<=[.!?])\\s+", article_text or "")
+        re.sub(r"\s+", " ", part).strip()
+        for part in re.split(r"(?<=[.!?])\s+", article_text or "")
         if len(part.strip()) > 35
     ]
     terms = _tokens(question)
@@ -3853,7 +3854,7 @@ def search_google_web(question, limit=5):
     try:
         url = "https://html.duckduckgo.com/html/?q=" + quote_plus(question + " education")
         req = Request(url, headers=headers)
-        with urlopen(req, timeout=8) as response:
+        with urlopen(req, timeout=4) as response:
             page = response.read(1500000).decode("utf-8", errors="replace")
         parser = _GoogleResultParser()
         parser.feed(page)
