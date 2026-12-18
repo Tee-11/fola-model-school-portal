@@ -3692,6 +3692,20 @@ def _search_one_note(row, question_terms):
             required = max(1, (len(question_terms) + 1) // 2)
             if overlap < required:
                 continue
+
+            # A one-word topic such as "motion" is too broad for plain
+            # keyword matching. Require a sentence that actually defines
+            # or explains that topic, rather than merely mentioning it.
+            if len(question_terms) == 1:
+                topic_word = next(iter(question_terms))
+                definition_pattern = (
+                    r"\\b" + re.escape(topic_word) +
+                    r"\\b.{0,45}\\b(is|means|refers|describes|defined|"
+                    r"change|process|movement|act)\\b"
+                )
+                if not re.search(definition_pattern, sentence, re.I):
+                    continue
+
             score = overlap / max(1, len(question_terms))
             if score < 0.60:
                 continue
