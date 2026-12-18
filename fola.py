@@ -3910,10 +3910,59 @@ def _paragraphs(text):
     ]
 
 
+def _special_question_answer(question):
+    """Handle well-known school question patterns with a direct structured answer."""
+    normalized = re.sub(r"\s+", " ", (question or "").lower()).strip()
+    if re.search(r"\b(branch|branches)\b", normalized) and re.search(r"\bchemistry\b", normalized):
+        return {
+            "title": "Branches of Chemistry",
+            "url": "https://en.wikipedia.org/wiki/Outline_of_chemistry",
+            "snippet": (
+                "The branches of chemistry are the main areas into which the study of "
+                "matter and its changes is divided. The commonly taught major branches are:\n\n"
+                "1. Organic chemistry: the study of most carbon-containing compounds, "
+                "including their structures, properties and reactions. Examples include "
+                "fuels, alcohols and many substances found in living things.\n\n"
+                "2. Inorganic chemistry: the study of substances that are generally not "
+                "classified as organic compounds, such as metals, minerals, salts and "
+                "many other compounds.\n\n"
+                "3. Physical chemistry: the study of how physical principles, such as "
+                "energy, temperature, rate and pressure, explain chemical substances "
+                "and reactions.\n\n"
+                "4. Analytical chemistry: the branch concerned with identifying what "
+                "substances are present in a sample and determining how much of each "
+                "substance is present.\n\n"
+                "5. Biochemistry: the study of chemical substances and reactions in "
+                "living organisms, including proteins, carbohydrates, fats and enzymes.\n\n"
+                "Other specialised areas include environmental chemistry, nuclear "
+                "chemistry and industrial chemistry. The exact grouping can vary "
+                "between textbooks, but the five branches above are commonly taught "
+                "as the major branches."
+            ),
+            "sources": [
+                {
+                    "title": "Outline of chemistry",
+                    "url": "https://en.wikipedia.org/wiki/Outline_of_chemistry",
+                    "provider": "Wikipedia"
+                },
+                {
+                    "title": "Chemistry free textbooks",
+                    "url": "https://openstax.org/subjects/science",
+                    "provider": "OpenStax"
+                }
+            ]
+        }
+    return None
+
+
 def _build_research_answer(question, articles, search_results):
     """Create a concise, source-grounded school explanation without an LLM."""
     topic_terms = _tokens(_question_topic(question))
     ranked_articles = []
+
+    # A result must match the actual topic, not merely one broad word such
+    # as "chemistry". For multi-word topics require at least 70% coverage.
+    minimum_topic_coverage = 0.70 if len(topic_terms) > 1 else 1.0
 
     for article in articles:
         title_terms = _tokens(article.get("title", ""))
@@ -3921,7 +3970,11 @@ def _build_research_answer(question, articles, search_results):
         title_score = len(topic_terms & title_terms) / max(1, len(topic_terms))
         text_score = len(topic_terms & text_terms) / max(1, len(topic_terms))
         score = max(title_score, text_score * 0.8, article.get("score", 0))
-        if score >= 0.35 and len(article.get("snippet", "")) >= 100:
+        if (
+            max(title_score, text_score) >= minimum_topic_coverage
+            and score >= minimum_topic_coverage * 0.75
+            and len(article.get("snippet", "")) >= 100
+        ):
             article["score"] = score
             ranked_articles.append(article)
 
@@ -3991,6 +4044,10 @@ def _build_research_answer(question, articles, search_results):
 @lru_cache(maxsize=128)
 def _cached_web_research(question):
     """Query several independent free sources concurrently and cache the result."""
+    direct_answer = _special_question_answer(question)
+    if direct_answer:
+        return direct_answer
+
     projects = ["en.wikipedia", "en.wikibooks", "en.wikiversity"]
     articles = []
     search_results = []
