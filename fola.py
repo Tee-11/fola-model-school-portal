@@ -3680,7 +3680,7 @@ def search_uploaded_notes(question, limit=5):
             # Rank individual sentences rather than returning whole note paragraphs.
             sentences = [
                 sentence.strip()
-                for sentence in re.split(r"(?<=[.!?])\\s+|[\\r\\n]+", text_content)
+                for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", text_content)
                 if len(sentence.strip()) > 25
             ]
             for sentence in sentences:
@@ -3785,7 +3785,7 @@ def search_wikipedia_web(question, limit=3):
                 data = json.loads(response.read(1200000).decode("utf-8", errors="replace"))
             pages = data.get("query", {}).get("pages", {})
             page = next(iter(pages.values()), {})
-            extract = re.sub(r"\\s+", " ", page.get("extract", "")).strip()
+            extract = re.sub(r"\s+", " ", page.get("extract", "")).strip()
             if extract:
                 results.append({
                     "title": page.get("title", title),
