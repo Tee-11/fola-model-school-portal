@@ -3781,7 +3781,7 @@ def search_uploaded_notes(question, limit=5):
 
 
 
-def generate_gemini_tutor_answer(question, note_matches=None):
+def generate_gemini_tutor_answer(question, note_matches=None, chat_history=None):
     """Generate a school-level explanation with Gemini, optionally grounded in uploaded notes."""
     api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
@@ -3813,10 +3813,13 @@ Do not claim that you consulted a textbook or source unless that source is inclu
 Uploaded school-note extracts (when available):
 {note_context or "No matching uploaded note extracts were found."}
 
-Student's question:
+Previous conversation:
+{chr(10).join((("Student: " if item.get("role") == "user" else "Fola: ") + item.get("content", "")) for item in (chat_history or [])[-12:] ) or "This is the beginning of the conversation."}
+
+Student's latest question:
 {question}
 
-Give the student a complete, helpful answer. If uploaded notes are relevant, prioritise them while correcting obvious errors carefully.
+Continue naturally from the previous conversation. Do not repeat the entire earlier answer unless needed. Give the student a complete, helpful answer. If uploaded notes are relevant, prioritise them while correcting obvious errors carefully.
 """.strip()
 
     client = genai.Client(api_key=api_key)
@@ -4214,50 +4217,175 @@ def search_google_web(question, limit=5):
         return []
 
 
-@app.route("/ai-tutor", methods=["GET", "POST"])
+def _ai_tutor_owner():
+    if session.get("student_id"):
+        return "student", int(session["student_id"])
+    if session.get("teacher_id"):
+        return "teacher", int(session["teacher_id"])
+    return None, None
+
+
+def _get_owned_tutor_chat(chat_id):
+    owner_type, owner_id = _ai_tutor_owner()
+    if not owner_type:
+        return None
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM ai_tutor_chats WHERE id = %s AND owner_type = %s AND owner_id = %s LIMIT 1", (chat_id, owner_type, owner_id))
+        return cur.fetchone()
+    finally:
+        conn.close()
+
+
+def _list_tutor_chats():
+    owner_type, owner_id = _ai_tutor_owner()
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id, title, created_at, updated_at FROM ai_tutor_chats WHERE owner_type = %s AND owner_id = %s ORDER BY updated_at DESC, id DESC", (owner_type, owner_id))
+        return cur.fetchall()
+    finally:
+        conn.close()
+
+
+def _render_tutor_chat(chat_id=None, search_error=""):
+    chats = _list_tutor_chats()
+    active_chat = _get_owned_tutor_chat(chat_id) if chat_id else None
+    messages = []
+    if active_chat:
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, role, content, created_at FROM ai_tutor_messages WHERE chat_id = %s ORDER BY created_at ASC, id ASC", (chat_id,))
+            messages = cur.fetchall()
+        finally:
+            conn.close()
+        for item in messages:
+            if item["role"] == "assistant":
+                rendered = markdown.markdown(item["content"], extensions=["extra", "sane_lists"])
+                item["html"] = bleach.clean(rendered, tags={"p", "br", "strong", "em", "h1", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "code", "pre", "hr", "a", "table", "thead", "tbody", "tr", "th", "td"}, attributes={"a": ["href", "title"]}, protocols=["http", "https"], strip=True)
+    return render_template("ai_tutor.html", chats=chats, active_chat=active_chat, messages=messages, search_error=search_error)
+
+
+@app.route("/ai-tutor")
 @student_or_teacher_required
 def ai_tutor():
-    answers = []
-    question = ""
-    source_type = ""
-    search_error = ""
+    chats = _list_tutor_chats()
+    if chats:
+        return redirect(url_for("ai_tutor_chat", chat_id=chats[0]["id"]))
+    return _render_tutor_chat()
 
+
+@app.route("/ai-tutor/new", methods=["POST"])
+@student_or_teacher_required
+def ai_tutor_new_chat():
+    owner_type, owner_id = _ai_tutor_owner()
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO ai_tutor_chats (owner_type, owner_id, title) VALUES (%s, %s, 'New chat') RETURNING id", (owner_type, owner_id))
+        chat_id = cur.fetchone()["id"]
+        conn.commit()
+    finally:
+        conn.close()
+    return redirect(url_for("ai_tutor_chat", chat_id=chat_id))
+
+
+@app.route("/ai-tutor/<int:chat_id>", methods=["GET", "POST"])
+@student_or_teacher_required
+def ai_tutor_chat(chat_id):
+    chat = _get_owned_tutor_chat(chat_id)
+    if not chat:
+        return ("Conversation not found.", 404)
+    search_error = ""
     if request.method == "POST":
         question = request.form.get("question", "").strip()
-        if len(question) < 3:
-            search_error = "Please enter a question with at least 3 characters."
+        if len(question) < 2:
+            search_error = "Please enter a question."
         elif len(question) > 500:
             search_error = "Please keep your question under 500 characters."
         else:
+            conn = get_db()
             try:
-                answers = search_uploaded_notes(question)
+                cur = conn.cursor()
+                cur.execute("SELECT role, content FROM ai_tutor_messages WHERE chat_id = %s ORDER BY created_at ASC, id ASC", (chat_id,))
+                history = cur.fetchall()
+                cur.execute("INSERT INTO ai_tutor_messages (chat_id, role, content) VALUES (%s, 'user', %s)", (chat_id, question))
+                if chat["title"] == "New chat":
+                    title = question[:55].strip() + ("..." if len(question) > 55 else "")
+                    cur.execute("UPDATE ai_tutor_chats SET title = %s WHERE id = %s", (title, chat_id))
+                conn.commit()
+            finally:
+                conn.close()
+
+            try:
+                note_matches = search_uploaded_notes(question)
             except Exception as exc:
                 print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
-                answers = []
-
-            note_matches = answers
+                note_matches = []
             try:
-                answers = [generate_gemini_tutor_answer(question, note_matches)]
-                source_type = "gemini"
+                answer = generate_gemini_tutor_answer(question, note_matches, history)
+                answer_text = answer.get("snippet", "")
             except Exception as exc:
                 print("GEMINI AI TUTOR ERROR:", repr(exc))
                 if note_matches:
-                    answers = note_matches
-                    source_type = "school_notes"
-                    search_error = "Gemini is temporarily unavailable. Showing matching uploaded school notes instead."
+                    answer_text = note_matches[0].get("answer_text") or "I found relevant information in the uploaded school notes."
                 else:
-                    answers = search_google_web(question)
-                    source_type = "web" if answers else ""
-                    if not answers:
-                        search_error = "Gemini and the free research sources are temporarily unavailable. Please try again."
+                    web_answers = search_google_web(question)
+                    answer_text = web_answers[0].get("snippet", "") if web_answers else ""
+                if not answer_text:
+                    answer_text = "I'm having trouble answering right now. Please try again shortly."
+                    search_error = "Gemini is temporarily unavailable. Please try again shortly."
 
-    return render_template(
-        "ai_tutor.html",
-        question=question,
-        answers=answers,
-        source_type=source_type,
-        search_error=search_error
-    )
+            conn = get_db()
+            try:
+                cur = conn.cursor()
+                cur.execute("INSERT INTO ai_tutor_messages (chat_id, role, content) VALUES (%s, 'assistant', %s)", (chat_id, answer_text))
+                cur.execute("UPDATE ai_tutor_chats SET updated_at = CURRENT_TIMESTAMP WHERE id = %s", (chat_id,))
+                conn.commit()
+            finally:
+                conn.close()
+            return redirect(url_for("ai_tutor_chat", chat_id=chat_id))
+    return _render_tutor_chat(chat_id, search_error)
+
+
+@app.route("/ai-tutor/<int:chat_id>/rename", methods=["POST"])
+@student_or_teacher_required
+def ai_tutor_rename_chat(chat_id):
+    if not _get_owned_tutor_chat(chat_id):
+        return ("Conversation not found.", 404)
+    title = request.form.get("title", "").strip()[:80]
+    if title:
+        owner_type, owner_id = _ai_tutor_owner()
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute("UPDATE ai_tutor_chats SET title = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s AND owner_type = %s AND owner_id = %s", (title, chat_id, owner_type, owner_id))
+            conn.commit()
+        finally:
+            conn.close()
+    return redirect(url_for("ai_tutor_chat", chat_id=chat_id))
+
+
+@app.route("/ai-tutor/<int:chat_id>/delete", methods=["POST"])
+@student_or_teacher_required
+def ai_tutor_delete_chat(chat_id):
+    if not _get_owned_tutor_chat(chat_id):
+        return ("Conversation not found.", 404)
+    owner_type, owner_id = _ai_tutor_owner()
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM ai_tutor_chats WHERE id = %s AND owner_type = %s AND owner_id = %s", (chat_id, owner_type, owner_id))
+        conn.commit()
+    finally:
+        conn.close()
+    chats = _list_tutor_chats()
+    if chats:
+        return redirect(url_for("ai_tutor_chat", chat_id=chats[0]["id"]))
+    return redirect(url_for("ai_tutor"))
+
 
 # ---------------- END FOLA AI TUTOR ----------------
 
