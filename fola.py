@@ -7,6 +7,8 @@ import uuid
 import zipfile
 import subprocess
 import time
+import bleach
+import markdown
 import xml.etree.ElementTree as ET
 from functools import wraps
 from datetime import datetime
@@ -3803,9 +3805,26 @@ Give the student a complete, helpful answer. If uploaded notes are relevant, pri
         answer_text = (response.text or "").strip()
         if not answer_text:
             raise RuntimeError("Gemini returned an empty answer.")
+        rendered_answer = markdown.markdown(
+            answer_text,
+            extensions=["extra", "sane_lists"]
+        )
+        safe_answer = bleach.clean(
+            rendered_answer,
+            tags={
+                "p", "br", "strong", "em", "h1", "h2", "h3", "h4",
+                "h5", "h6", "ul", "ol", "li", "blockquote", "code",
+                "pre", "hr", "a", "table", "thead", "tbody", "tr",
+                "th", "td"
+            },
+            attributes={"a": ["href", "title"]},
+            protocols=["http", "https"],
+            strip=True
+        )
         return {
             "title": "Fola AI Tutor",
             "snippet": answer_text,
+            "snippet_html": safe_answer,
             "sources": [],
             "note_context_used": bool(note_matches)
         }
