@@ -3688,7 +3688,7 @@ def extract_note_text(filename, file_bytes):
     return "\n".join(pieces)
 
 
-@lru_cache(maxsize=160)
+@lru_cache(maxsize=500)
 def _cached_note_text(note_path, filename):
     """Cache extracted note text within this app process."""
     data = download_from_storage(note_path)
@@ -3814,12 +3814,12 @@ Uploaded school-note extracts (when available):
 {note_context or "No matching uploaded note extracts were found."}
 
 Previous conversation:
-{chr(10).join((("Student: " if item.get("role") == "user" else "Fola: ") + item.get("content", "")) for item in (chat_history or [])[-12:] ) or "This is the beginning of the conversation."}
+{chr(10).join((("Student: " if item.get("role") == "user" else "Fola: ") + item.get("content", "")) for item in (chat_history or [])[-6:] ) or "This is the beginning of the conversation."}
 
 Student's latest question:
 {question}
 
-Continue naturally from the previous conversation. Do not repeat the entire earlier answer unless needed. Give the student a complete, helpful answer. If uploaded notes are relevant, prioritise them while correcting obvious errors carefully.
+Continue naturally from the previous conversation. Do not repeat the entire earlier answer unless needed. Keep most answers concise and focused, usually around 150-300 words. Give more detail when the topic or calculation requires it. If uploaded notes are relevant, prioritise them while correcting obvious errors carefully.
 """.strip()
 
     client = genai.Client(api_key=api_key)
@@ -3827,7 +3827,7 @@ Continue naturally from the previous conversation. Do not repeat the entire earl
         response = client.models.generate_content(
             model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
             contents=prompt,
-            config={"temperature": 0.3}
+            config={"temperature": 0.3, "max_output_tokens": 1000}
         )
         answer_text = (response.text or "").strip()
         if not answer_text:
@@ -4331,11 +4331,9 @@ def ai_tutor_chat(chat_id):
                 print("GEMINI AI TUTOR ERROR:", repr(exc))
                 if note_matches:
                     answer_text = note_matches[0].get("answer_text") or "I found relevant information in the uploaded school notes."
+                    search_error = "Gemini is temporarily unavailable. Here is information from the uploaded school notes."
                 else:
-                    web_answers = search_google_web(question)
-                    answer_text = web_answers[0].get("snippet", "") if web_answers else ""
-                if not answer_text:
-                    answer_text = "I'm having trouble answering right now. Please try again shortly."
+                    answer_text = "I'm having trouble connecting to the AI tutor right now. Please try again in a moment."
                     search_error = "Gemini is temporarily unavailable. Please try again shortly."
 
             conn = get_db()
