@@ -254,6 +254,30 @@ def init_db():
         cur.execute("ALTER TABLE result_drafts ADD COLUMN IF NOT EXISTS photo_path TEXT")
 
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS ai_tutor_chats (
+                id SERIAL PRIMARY KEY,
+                owner_type TEXT NOT NULL CHECK (owner_type IN ('student', 'teacher')),
+                owner_id INTEGER NOT NULL,
+                title TEXT NOT NULL DEFAULT 'New chat',
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS ai_tutor_messages (
+                id SERIAL PRIMARY KEY,
+                chat_id INTEGER NOT NULL REFERENCES ai_tutor_chats(id) ON DELETE CASCADE,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_ai_tutor_chats_owner ON ai_tutor_chats(owner_type, owner_id, updated_at DESC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_ai_tutor_messages_chat ON ai_tutor_messages(chat_id, created_at)")
+
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS news (
                 id SERIAL PRIMARY KEY,
                 title TEXT NOT NULL,
