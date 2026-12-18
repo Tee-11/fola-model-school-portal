@@ -3585,6 +3585,8 @@ import html
 from html.parser import HTMLParser
 from urllib.parse import quote_plus, urlparse, parse_qs
 from urllib.request import Request, urlopen
+from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
 
 
 def extract_note_text(filename, file_bytes):
@@ -3648,8 +3650,54 @@ def _tokens(value):
     return {word for word in re.findall(r"[a-z0-9]{2,}", (value or "").lower()) if word not in stop_words}
 
 
+@lru_cache(maxsize=160)
+def _cached_note_text(note_path, filename):
+    """Keep extracted note text in this app process to avoid repeated downloads."""
+    data = download_from_storage(note_path)
+    if not data:
+        return ""
+    return extract_note_text(filename or "", data)
+
+
+def _search_one_note(row, question_terms):
+    try:
+        text_content = _cached_note_text(
+            row["note_path"], row.get("note_filename") or ""
+        )
+        if not text_content.strip():
+            return []
+        found = []
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", text_content)
+            if 25 < len(sentence.strip()) < 900
+        ]
+        for sentence in sentences:
+            terms = _tokens(sentence)
+            overlap = len(question_terms & terms)
+            minimum_overlap = 1 if len(question_terms) == 1 else 2
+            if overlap < minimum_overlap:
+                continue
+            score = overlap / max(1, len(question_terms))
+            if score < 0.50:
+                continue
+            found.append({
+                "score": score,
+                "answer": sentence[:500],
+                "subject": row["subject_name"],
+                "class_name": row["class_name"],
+                "department": row["department"],
+                "term": row["term"],
+                "filename": row.get("note_filename") or "Uploaded note"
+            })
+        return found
+    except Exception as exc:
+        print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
+        return []
+
+
 def search_uploaded_notes(question, limit=5):
-    """Search notes across every class, department and term."""
+    """Search all classes in parallel; reuse extracted text on repeat questions."""
     conn = get_db()
     try:
         cur = conn.cursor()
@@ -3667,43 +3715,11 @@ def search_uploaded_notes(question, limit=5):
     question_terms = _tokens(question)
     if not question_terms:
         return []
-    matches = []
-    for row in rows:
-        try:
-            data = download_from_storage(row["note_path"])
-            if not data:
-                continue
-            text_content = extract_note_text(row.get("note_filename") or "", data)
-            if not text_content.strip():
-                continue
-
-            # Rank individual sentences rather than returning whole note paragraphs.
-            sentences = [
-                sentence.strip()
-                for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", text_content)
-                if len(sentence.strip()) > 25
-            ]
-            for sentence in sentences:
-                terms = _tokens(sentence)
-                overlap = len(question_terms & terms)
-                minimum_overlap = 1 if len(question_terms) == 1 else 2
-                if overlap < minimum_overlap:
-                    continue
-                score = overlap / max(1, len(question_terms))
-                if score < 0.50:
-                    continue
-                matches.append({
-                    "score": score,
-                    "answer": sentence[:700],
-                    "subject": row["subject_name"],
-                    "class_name": row["class_name"],
-                    "department": row["department"],
-                    "term": row["term"],
-                    "filename": row.get("note_filename") or "Uploaded note"
-                })
-        except Exception as exc:
-            print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
-
+    # Parallel downloads speed up the first search; cached text makes later
+    # searches much faster without repeatedly contacting Supabase.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        batches = pool.map(lambda row: _search_one_note(row, question_terms), rows)
+        matches = [match for batch in batches for match in batch]
     matches.sort(key=lambda item: item["score"], reverse=True)
     # Return a short direct answer made from the best matching note sentences.
     selected = []
@@ -3767,21 +3783,40 @@ class _GoogleResultParser(HTMLParser):
             self.snippet_target = None
 
 
+def _make_concise_web_answer(question, article_text):
+    """Select a few useful sentences instead of displaying a whole article."""
+    sentences = [
+        re.sub(r"\\s+", " ", part).strip()
+        for part in re.split(r"(?<=[.!?])\\s+", article_text or "")
+        if len(part.strip()) > 35
+    ]
+    terms = _tokens(question)
+    ranked = []
+    for sentence in sentences:
+        overlap = len(terms & _tokens(sentence))
+        if overlap:
+            ranked.append((overlap / max(1, len(terms)), sentence))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    chosen = [sentence for score, sentence in ranked[:3] if score >= 0.15]
+    answer = " ".join(chosen) if chosen else " ".join(sentences[:2])
+    return answer[:650]
+
+
 def search_wikipedia_web(question, limit=3):
     """Fetch article extracts from Wikipedia's free public search API."""
     try:
         search_url = "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=3&srsearch=" + quote_plus(question)
         req = Request(search_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
-        with urlopen(req, timeout=10) as response:
+        with urlopen(req, timeout=4) as response:
             payload = json.loads(response.read(1000000).decode("utf-8", errors="replace"))
         results = []
-        for hit in payload.get("query", {}).get("search", [])[:limit]:
+        for hit in payload.get("query", {}).get("search", [])[:1]:
             title = hit.get("title", "").strip()
             if not title:
                 continue
             summary_url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&format=json&redirects=1&titles=" + quote_plus(title)
             summary_req = Request(summary_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
-            with urlopen(summary_req, timeout=10) as response:
+            with urlopen(summary_req, timeout=4) as response:
                 data = json.loads(response.read(1200000).decode("utf-8", errors="replace"))
             pages = data.get("query", {}).get("pages", {})
             page = next(iter(pages.values()), {})
@@ -3790,7 +3825,7 @@ def search_wikipedia_web(question, limit=3):
                 results.append({
                     "title": page.get("title", title),
                     "url": "https://en.wikipedia.org/wiki/" + quote_plus(title.replace(" ", "_")),
-                    "snippet": extract[:1800]
+                    "snippet": _make_concise_web_answer(question, extract)
                 })
         return results
     except Exception as exc:
@@ -3804,7 +3839,7 @@ def search_google_web(question, limit=5):
     google_url = "https://www.google.com/search?q=" + quote_plus(question + " education")
     try:
         req = Request(google_url, headers=headers)
-        with urlopen(req, timeout=8) as response:
+        with urlopen(req, timeout=4) as response:
             page = response.read(1500000).decode("utf-8", errors="replace")
         parser = _GoogleResultParser()
         parser.feed(page)
