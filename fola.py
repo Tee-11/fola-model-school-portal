@@ -3699,7 +3699,7 @@ def _search_one_note(row, question_terms):
             if len(question_terms) == 1:
                 topic_word = next(iter(question_terms))
                 definition_pattern = (
-                    r"\\b" + re.escape(topic_word) +
+                    r"\b" + re.escape(topic_word) +
                     r"\\b.{0,45}\\b(is|means|refers|describes|defined|"
                     r"change|process|movement|act)\\b"
                 )
