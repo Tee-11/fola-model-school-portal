@@ -4,6 +4,7 @@
 <style>
 .tutor-shell{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;max-width:1250px;margin:18px auto;min-height:calc(100vh - 150px)}
 .tutor-sidebar{background:#0f172a;color:#fff;border-radius:14px;padding:14px;display:flex;flex-direction:column;min-height:620px}
+.tutor-back{display:block;text-decoration:none;text-align:center;width:100%;box-sizing:border-box;padding:10px;border:1px solid #475569;border-radius:9px;color:#e2e8f0;background:#172033;font-size:14px;margin-bottom:12px}.tutor-back:hover{background:#334155;color:#fff}
 .tutor-new{display:block;width:100%;padding:12px;border:1px solid #64748b;border-radius:9px;background:#1e293b;color:#fff;font-weight:700;cursor:pointer;margin-bottom:16px}
 .tutor-history-label{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#94a3b8;margin:6px 8px 10px}
 .tutor-chat-list{overflow-y:auto;display:flex;flex-direction:column;gap:5px}
@@ -46,6 +47,11 @@
 
 <div class="tutor-shell">
     <aside class="tutor-sidebar">
+        {% if session.get("student_id") %}
+        <a class="tutor-back" href="{{ url_for('dashboard') }}">← Back to Portal</a>
+        {% elif session.get("teacher_id") %}
+        <a class="tutor-back" href="{{ url_for('teacher') }}">← Back to Portal</a>
+        {% endif %}
         <form method="POST" action="{{ url_for('ai_tutor_new_chat') }}">
             <button class="tutor-new" type="submit">＋ New chat</button>
         </form>
