@@ -3808,7 +3808,7 @@ def _mediawiki_source(project, question):
 
 
 class _SearchResultsParser(HTMLParser):
-    """Small HTML parser for public DuckDuckGo and Bing result pages."""
+    """Extract titles and snippets from public DuckDuckGo and Bing result pages."""
     def __init__(self, engine):
         super().__init__()
         self.engine = engine
@@ -3821,20 +3821,33 @@ class _SearchResultsParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         classes = attrs.get("class", "")
+
+        if self.capture:
+            self.capture_depth += 1
+            return
+
         if self.engine == "duckduckgo":
             if tag == "a" and "result__a" in classes:
-                self.current = {"title": "", "url": attrs.get("href", ""), "snippet": "", "provider": "DuckDuckGo"}
+                self.current = {
+                    "title": "", "url": attrs.get("href", ""),
+                    "snippet": "", "provider": "DuckDuckGo"
+                }
+                self.results.append(self.current)
                 self.capture = "title"
                 self.capture_depth = 1
                 self.buffer = []
-            elif self.current and tag in {"a", "div", "span"} and "result__snippet" in classes:
+            elif self.results and tag in {"a", "div", "span"} and "result__snippet" in classes:
+                self.current = self.results[-1]
                 self.capture = "snippet"
                 self.capture_depth = 1
                 self.buffer = []
         else:
             if tag == "li" and "b_algo" in classes:
-                self.current = {"title": "", "url": "", "snippet": "", "provider": "Bing"}
-            elif self.current and tag == "a" and self.capture is None and attrs.get("href", "").startswith("http"):
+                self.current = {
+                    "title": "", "url": "", "snippet": "", "provider": "Bing"
+                }
+                self.results.append(self.current)
+            elif self.current and tag == "a" and attrs.get("href", "").startswith("http"):
                 self.current["url"] = attrs.get("href", "")
                 self.capture = "title"
                 self.capture_depth = 1
@@ -3843,8 +3856,6 @@ class _SearchResultsParser(HTMLParser):
                 self.capture = "snippet"
                 self.capture_depth = 1
                 self.buffer = []
-        if self.capture and tag not in {"meta", "img", "br", "hr", "input"}:
-            self.capture_depth += 1
 
     def handle_data(self, data):
         if self.capture:
@@ -3854,21 +3865,15 @@ class _SearchResultsParser(HTMLParser):
         if self.capture:
             self.capture_depth -= 1
             if self.capture_depth <= 0:
-                text_value = " ".join(" ".join(self.buffer).split())
-                if self.current and self.capture == "title":
-                    self.current["title"] = text_value
-                elif self.current and self.capture == "snippet":
-                    self.current["snippet"] = text_value
+                value = " ".join(" ".join(self.buffer).split())
+                if self.current:
+                    self.current[self.capture] = value
                 self.capture = None
+                self.capture_depth = 0
                 self.buffer = []
-        if self.engine == "duckduckgo" and tag == "a" and self.current:
-            if self.current.get("title") and self.current.get("url"):
-                self.results.append(self.current)
-                self.current = None
-        elif self.engine == "bing" and tag == "li" and self.current:
-            if self.current.get("title") and self.current.get("url"):
-                self.results.append(self.current)
+        if self.engine == "bing" and tag == "li":
             self.current = None
+
 
 
 def _search_engine_results(engine, question, limit=4):
