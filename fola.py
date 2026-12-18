@@ -3579,14 +3579,37 @@ def delete_news(news_id):
 
 
 
-# ---------------- FOLA AI TUTOR (NO PAID AI API) ----------------
+# ---------------- FOLA AI TUTOR (FREE MULTI-SOURCE RESEARCH) ----------------
 import re
-import html
 from html.parser import HTMLParser
 from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
+
+
+_TUTOR_STOP_WORDS = {
+    "what", "is", "are", "was", "were", "the", "a", "an", "of", "in", "on",
+    "to", "for", "and", "or", "by", "with", "from", "explain", "define",
+    "describe", "tell", "me", "about", "please", "can", "you", "give", "show",
+    "how", "does", "do", "it", "full", "details", "detail", "briefly",
+    "write", "short", "note", "notes", "discuss", "state", "list", "mention",
+    "according", "meaning", "importance", "uses", "examples"
+}
+
+
+def _tokens(value):
+    return {
+        word for word in re.findall(r"[a-z0-9]{2,}", (value or "").lower())
+        if word not in _TUTOR_STOP_WORDS
+    }
+
+
+def _question_topic(question):
+    """Remove instruction words and retain the actual subject being asked about."""
+    words = re.findall(r"[a-z0-9]+", (question or "").lower())
+    topic_words = [word for word in words if word not in _TUTOR_STOP_WORDS]
+    return " ".join(topic_words).strip() or (question or "").strip()
 
 
 def extract_note_text(filename, file_bytes):
@@ -3639,35 +3662,9 @@ def extract_note_text(filename, file_bytes):
     return "\n".join(pieces)
 
 
-_TUTOR_STOP_WORDS = {
-    "what", "is", "are", "was", "were", "the", "a", "an", "of", "in", "on",
-    "to", "for", "and", "or", "by", "with", "from", "explain", "define",
-    "describe", "tell", "me", "about", "please", "can", "you", "give", "show",
-    "how", "does", "do", "it", "full", "details", "detail", "briefly",
-    "write", "short", "note", "notes", "discuss", "state", "list", "mention"
-}
-
-
-def _tokens(value):
-    return {
-        word for word in re.findall(r"[a-z0-9]{2,}", (value or "").lower())
-        if word not in _TUTOR_STOP_WORDS
-    }
-
-
-def _question_topic(question):
-    """Remove instruction words so searches focus on the actual subject."""
-    words = re.findall(r"[a-z0-9]+", (question or "").lower())
-    topic_words = [w for w in words if w not in _TUTOR_STOP_WORDS]
-    topic = " ".join(topic_words).strip()
-    if topic and "motion" in topic.split():
-        return topic + " physics"
-    return topic or (question or "").strip()
-
-
 @lru_cache(maxsize=160)
 def _cached_note_text(note_path, filename):
-    """Cache extracted note text within this running app process."""
+    """Cache extracted note text within this app process."""
     data = download_from_storage(note_path)
     if not data:
         return ""
@@ -3688,24 +3685,18 @@ def _search_one_note(row, question_terms):
         for sentence in sentences:
             sentence_terms = _tokens(sentence)
             overlap = len(question_terms & sentence_terms)
-            # Require a substantial match; one shared generic word is not an answer.
             required = max(1, (len(question_terms) + 1) // 2)
             if overlap < required:
                 continue
-
-            # A one-word topic such as "motion" is too broad for plain
-            # keyword matching. Require a sentence that actually defines
-            # or explains that topic, rather than merely mentioning it.
             if len(question_terms) == 1:
                 topic_word = next(iter(question_terms))
                 definition_pattern = (
                     r"\b" + re.escape(topic_word) +
-                    r"\b.{0,45}\b(is|means|refers|describes|defined|"
-                    r"change|process|movement|act)\b"
+                    r"\b.{0,55}\b(is|means|refers|describes|defined|"
+                    r"change|process|movement|act|study)\b"
                 )
                 if not re.search(definition_pattern, sentence, re.I):
                     continue
-
             score = overlap / max(1, len(question_terms))
             if score < 0.60:
                 continue
@@ -3757,102 +3748,307 @@ def search_uploaded_notes(question, limit=5):
         selected.append(item)
         if len(selected) >= 4:
             break
-
-    # Do not label weak keyword fragments as a school-note answer.
     if selected and selected[0]["score"] >= 0.60:
         selected[0]["answer_text"] = " ".join(item["answer"] for item in selected)
         return selected
     return []
 
 
-def _wikipedia_search(question):
-    """Find a relevant article, then retrieve its actual article text."""
-    topic = _question_topic(question)
-    query = topic
-    if len(_tokens(topic)) == 1:
-        query += " definition"
-    search_url = (
-        "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json"
-        "&utf8=1&srlimit=6&srsearch=" + quote_plus(query)
-    )
-    headers = {"User-Agent": "FolaSchoolTutor/1.0 (educational school portal)"}
-    req = Request(search_url, headers=headers)
-    with urlopen(req, timeout=7) as response:
-        payload = json.loads(response.read(1000000).decode("utf-8", errors="replace"))
+def _http_json(url, timeout=6):
+    req = Request(url, headers={
+        "User-Agent": "FolaSchoolTutor/1.0 (free educational research; contact: school portal)"
+    })
+    with urlopen(req, timeout=timeout) as response:
+        return json.loads(response.read(1800000).decode("utf-8", errors="replace"))
 
-    topic_terms = _tokens(topic)
-    hits = payload.get("query", {}).get("search", [])
+
+def _mediawiki_source(project, question):
+    """Search a Wikimedia educational project and retrieve its article introduction."""
+    api = "https://" + project + ".org/w/api.php"
+    query = quote_plus(_question_topic(question))
+    search_url = (
+        api + "?action=query&list=search&format=json&utf8=1&srlimit=5&srsearch=" + query
+    )
+    payload = _http_json(search_url)
+    topic_terms = _tokens(_question_topic(question))
     ranked = []
-    for hit in hits:
+
+    for hit in payload.get("query", {}).get("search", []):
         title = hit.get("title", "")
         title_terms = _tokens(title)
         overlap = len(topic_terms & title_terms)
         score = overlap / max(1, len(topic_terms))
-        # Penalise pages whose title does not identify the requested topic.
-        if score >= 0.5:
+        if score >= 0.45:
             ranked.append((score, hit))
-    if not ranked:
-        return None
-    ranked.sort(key=lambda pair: pair[0], reverse=True)
 
-    for _, hit in ranked[:3]:
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    for score, hit in ranked[:2]:
         title = hit.get("title", "").strip()
         if not title:
             continue
         extract_url = (
-            "https://en.wikipedia.org/w/api.php?action=query&prop=extracts"
-            "&explaintext=1&exsectionformat=plain&format=json&redirects=1&exchars=12000&titles="
-            + quote_plus(title)
+            api + "?action=query&prop=extracts&explaintext=1&exintro=1"
+            "&format=json&redirects=1&exchars=6500&titles=" + quote_plus(title)
         )
-        req = Request(extract_url, headers=headers)
-        with urlopen(req, timeout=7) as response:
-            data = json.loads(response.read(1500000).decode("utf-8", errors="replace"))
+        data = _http_json(extract_url)
         pages = data.get("query", {}).get("pages", {})
         page = next(iter(pages.values()), {})
         extract = re.sub(r"\s+", " ", page.get("extract", "")).strip()
         if len(extract) < 100:
             continue
-        # Return the article's introductory explanation, not arbitrary matching sentences.
-        paragraphs = [
-            p.strip() for p in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", extract)
-            if len(p.strip()) > 35
-        ]
-        if not paragraphs:
-            continue
-        asks_for_detail = bool(re.search(r"\b(full details|in detail|explain|discuss)\b", question, re.I))
-        answer = " ".join(paragraphs[:4 if asks_for_detail else 2])
+        canonical_title = page.get("title", title)
         return {
-            "title": page.get("title", title),
-            "url": "https://en.wikipedia.org/wiki/" + quote_plus(title.replace(" ", "_")),
-            "snippet": answer[:2800]
+            "title": canonical_title,
+            "url": "https://" + project + ".org/wiki/" + quote_plus(canonical_title.replace(" ", "_")),
+            "snippet": extract[:5200],
+            "provider": project,
+            "score": score
         }
     return None
 
 
-def search_google_web(question, limit=5):
-    """
-    Use a no-key public web search route. Wikipedia article text is used as
-    the answer source when a relevant article exists; otherwise show search links.
-    """
-    # Try a direct Google search link for the student, but do not pretend an
-    # unverified Google snippet is a complete answer.
-    google_link = "https://www.google.com/search?q=" + quote_plus(question)
-    try:
-        article = _wikipedia_search(question)
-        if article:
-            article["search_url"] = google_link
-            return [article]
-    except Exception as exc:
-        print("AI TUTOR ARTICLE SEARCH ERROR:", repr(exc))
+class _SearchResultsParser(HTMLParser):
+    """Small HTML parser for public DuckDuckGo and Bing result pages."""
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        self.results = []
+        self.current = None
+        self.capture = None
+        self.capture_depth = 0
+        self.buffer = []
 
-    return [{
-        "title": "Google search results for: " + question[:100],
-        "url": google_link,
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = attrs.get("class", "")
+        if self.engine == "duckduckgo":
+            if tag == "a" and "result__a" in classes:
+                self.current = {"title": "", "url": attrs.get("href", ""), "snippet": "", "provider": "DuckDuckGo"}
+                self.capture = "title"
+                self.capture_depth = 1
+                self.buffer = []
+            elif self.current and tag in {"a", "div", "span"} and "result__snippet" in classes:
+                self.capture = "snippet"
+                self.capture_depth = 1
+                self.buffer = []
+        else:
+            if tag == "li" and "b_algo" in classes:
+                self.current = {"title": "", "url": "", "snippet": "", "provider": "Bing"}
+            elif self.current and tag == "a" and self.capture is None and attrs.get("href", "").startswith("http"):
+                self.current["url"] = attrs.get("href", "")
+                self.capture = "title"
+                self.capture_depth = 1
+                self.buffer = []
+            elif self.current and tag == "p":
+                self.capture = "snippet"
+                self.capture_depth = 1
+                self.buffer = []
+        if self.capture and tag not in {"meta", "img", "br", "hr", "input"}:
+            self.capture_depth += 1
+
+    def handle_data(self, data):
+        if self.capture:
+            self.buffer.append(data)
+
+    def handle_endtag(self, tag):
+        if self.capture:
+            self.capture_depth -= 1
+            if self.capture_depth <= 0:
+                text_value = " ".join(" ".join(self.buffer).split())
+                if self.current and self.capture == "title":
+                    self.current["title"] = text_value
+                elif self.current and self.capture == "snippet":
+                    self.current["snippet"] = text_value
+                self.capture = None
+                self.buffer = []
+        if self.engine == "duckduckgo" and tag == "a" and self.current:
+            if self.current.get("title") and self.current.get("url"):
+                self.results.append(self.current)
+                self.current = None
+        elif self.engine == "bing" and tag == "li" and self.current:
+            if self.current.get("title") and self.current.get("url"):
+                self.results.append(self.current)
+            self.current = None
+
+
+def _search_engine_results(engine, question, limit=4):
+    query = quote_plus(_question_topic(question) + " education")
+    if engine == "duckduckgo":
+        url = "https://html.duckduckgo.com/html/?q=" + query
+    else:
+        url = "https://www.bing.com/search?q=" + query
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; FolaSchoolTutor/1.0)"})
+    with urlopen(req, timeout=5) as response:
+        page = response.read(1200000).decode("utf-8", errors="replace")
+    parser = _SearchResultsParser(engine)
+    parser.feed(page)
+
+    topic_terms = _tokens(_question_topic(question))
+    useful = []
+    for item in parser.results:
+        title_terms = _tokens(item.get("title", ""))
+        snippet_terms = _tokens(item.get("snippet", ""))
+        title_match = len(topic_terms & title_terms) / max(1, len(topic_terms))
+        snippet_match = len(topic_terms & snippet_terms) / max(1, len(topic_terms))
+        if item.get("url", "").startswith("http") and max(title_match, snippet_match) >= 0.35:
+            item["score"] = max(title_match, snippet_match)
+            useful.append(item)
+    useful.sort(key=lambda item: item["score"], reverse=True)
+    return useful[:limit]
+
+
+def _paragraphs(text):
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    return [
+        part.strip() for part in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", cleaned)
+        if len(part.strip()) > 35
+    ]
+
+
+def _build_research_answer(question, articles, search_results):
+    """Create a concise, source-grounded school explanation without an LLM."""
+    topic_terms = _tokens(_question_topic(question))
+    ranked_articles = []
+
+    for article in articles:
+        title_terms = _tokens(article.get("title", ""))
+        text_terms = _tokens(article.get("snippet", ""))
+        title_score = len(topic_terms & title_terms) / max(1, len(topic_terms))
+        text_score = len(topic_terms & text_terms) / max(1, len(topic_terms))
+        score = max(title_score, text_score * 0.8, article.get("score", 0))
+        if score >= 0.35 and len(article.get("snippet", "")) >= 100:
+            article["score"] = score
+            ranked_articles.append(article)
+
+    ranked_articles.sort(key=lambda item: item["score"], reverse=True)
+    if not ranked_articles:
+        return None
+
+    detailed = bool(re.search(r"\b(full details|in detail|explain|discuss)\b", question, re.I))
+    max_chars = 3800 if detailed else 1800
+    answer_parts = []
+    used_sources = []
+    used_text = set()
+
+    for article in ranked_articles[:3]:
+        paragraphs = _paragraphs(article["snippet"])
+        relevant_paragraphs = []
+        for paragraph in paragraphs:
+            terms = _tokens(paragraph)
+            overlap = len(topic_terms & terms)
+            if overlap == 0:
+                continue
+            key = paragraph[:180].lower()
+            if key in used_text:
+                continue
+            used_text.add(key)
+            relevant_paragraphs.append(paragraph)
+            if len(relevant_paragraphs) >= (3 if detailed else 2):
+                break
+        if relevant_paragraphs:
+            answer_parts.extend(relevant_paragraphs)
+            used_sources.append({
+                "title": article["title"],
+                "url": article["url"],
+                "provider": article.get("provider", "Web")
+            })
+        if sum(len(part) for part in answer_parts) >= max_chars:
+            break
+
+    if not answer_parts:
+        return None
+
+    answer_text = "\n\n".join(answer_parts)
+    if len(answer_text) > max_chars:
+        answer_text = answer_text[:max_chars].rsplit(" ", 1)[0] + "…"
+
+    # Search engine results are shown as additional reading, not presented as
+    # verified facts or silently mixed into the answer.
+    extra_sources = []
+    for item in search_results:
+        if len(extra_sources) >= 4:
+            break
+        if item.get("url") and item["url"] not in {s["url"] for s in used_sources}:
+            extra_sources.append({
+                "title": item.get("title") or "Search result",
+                "url": item["url"],
+                "provider": item.get("provider", "Web search")
+            })
+
+    return {
+        "title": "Explanation: " + _question_topic(question).title(),
+        "url": used_sources[0]["url"],
+        "snippet": answer_text,
+        "sources": used_sources + extra_sources
+    }
+
+
+@lru_cache(maxsize=128)
+def _cached_web_research(question):
+    """Query several independent free sources concurrently and cache the result."""
+    projects = ["en.wikipedia", "en.wikibooks", "en.wikiversity"]
+    articles = []
+    search_results = []
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = []
+        for project in projects:
+            futures.append(pool.submit(_mediawiki_source, project, question))
+        futures.append(pool.submit(_search_engine_results, "duckduckgo", question))
+        futures.append(pool.submit(_search_engine_results, "bing", question))
+
+        for index, future in enumerate(futures):
+            try:
+                result = future.result(timeout=9)
+                if index < len(projects):
+                    if result:
+                        articles.append(result)
+                elif result:
+                    search_results.extend(result)
+            except Exception as exc:
+                print("AI TUTOR SOURCE UNAVAILABLE:", repr(exc))
+
+    # OpenStax is a useful free textbook library. Its search page is included
+    # as a further-reading option; no private API or paid key is required.
+    openstax_url = "https://openstax.org/search?query=" + quote_plus(_question_topic(question))
+    search_results.append({
+        "title": "OpenStax free textbooks: " + _question_topic(question),
+        "url": openstax_url,
+        "provider": "OpenStax"
+    })
+
+    answer = _build_research_answer(question, articles, search_results)
+    if answer:
+        return answer
+
+    # Do not fabricate an answer from search-result titles or incomplete snippets.
+    return {
+        "title": "More educational search results",
+        "url": "https://www.google.com/search?q=" + quote_plus(_question_topic(question) + " education"),
         "snippet": (
-            "I could not retrieve a reliable article extract automatically. "
-            "Open the Google results to review sources. I have not invented an answer."
-        )
-    }]
+            "I could not retrieve enough reliable article text to write an accurate answer. "
+            "Use the additional search links below to review educational sources."
+        ),
+        "sources": [
+            {"title": "Google search", "url": "https://www.google.com/search?q=" + quote_plus(_question_topic(question)), "provider": "Google"},
+            {"title": "Bing search", "url": "https://www.bing.com/search?q=" + quote_plus(_question_topic(question)), "provider": "Bing"},
+            {"title": "DuckDuckGo search", "url": "https://duckduckgo.com/?q=" + quote_plus(_question_topic(question)), "provider": "DuckDuckGo"},
+            {"title": "OpenStax textbooks", "url": openstax_url, "provider": "OpenStax"}
+        ] + [
+            {"title": item.get("title", "Search result"), "url": item["url"], "provider": item.get("provider", "Web")}
+            for item in search_results if item.get("url")
+        ][:4]
+    }
+
+
+def search_google_web(question, limit=5):
+    """Compatibility wrapper retained for the existing tutor route."""
+    try:
+        result = _cached_web_research(question.strip())
+        return [result] if result else []
+    except Exception as exc:
+        print("AI TUTOR MULTI-SOURCE SEARCH ERROR:", repr(exc))
+        return []
 
 
 @app.route("/ai-tutor", methods=["GET", "POST"])
@@ -3882,7 +4078,7 @@ def ai_tutor():
                 answers = search_google_web(question)
                 source_type = "web" if answers else ""
                 if not answers:
-                    search_error = "I could not find a reliable answer. Please try rephrasing the question."
+                    search_error = "The free research sources are temporarily unavailable. Please try again."
 
     return render_template(
         "ai_tutor.html",
@@ -3893,6 +4089,8 @@ def ai_tutor():
     )
 
 # ---------------- END FOLA AI TUTOR ----------------
+
+
 
 
 
