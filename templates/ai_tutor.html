@@ -54,6 +54,7 @@
         {% for item in answers %}
         <article class="tutor-result">
             <strong>{{ item.title }}</strong>
+            {% if item.snippet %}<p>{{ item.snippet }}</p>{% endif %}
             <p><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.url }}</a></p>
         </article>
         {% endfor %}
