@@ -9,3 +9,5 @@ xlrd
 gunicorn
 pypdf
 google-genai
+Markdown
+bleach
