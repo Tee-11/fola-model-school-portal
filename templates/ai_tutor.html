@@ -58,7 +58,7 @@
             <p><a href="{{ item.url }}" target="_blank" rel="noopener noreferrer">{{ item.url }}</a></p>
         </article>
         {% endfor %}
-        <p class="tutor-meta">Google is tried first. If automated Google results are unavailable, the tutor tries another free web search provider.</p>
+        <p class="tutor-meta">Google is tried first. If Google does not return readable results, the tutor retrieves an article extract from Wikipedia.</p>
     </section>
     {% endif %}
 </div>
