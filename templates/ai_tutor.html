@@ -21,7 +21,7 @@
         <p>Ask a school question. The tutor searches uploaded notes from every class, department and term first. If it cannot find a useful answer in the notes, it searches the web.</p>
         <br>
         <div class="tutor-note">
-            This is a no-paid-AI-credits search tutor. It finds relevant passages and web pages; it does not generate answers with a large language model. Always check the source, especially for examination work.
+            The tutor checks uploaded school notes first, across all classes. If the notes do not contain a strong answer, it looks for a relevant online article. Answers show their source. This version does not use a paid AI model, so if no reliable article can be retrieved it will provide a Google search link instead of making up an answer.
         </div>
         <br>
         <form class="tutor-form" method="POST" action="{{ url_for('ai_tutor') }}">
