@@ -4016,7 +4016,7 @@ def _cached_web_research(question):
     # OpenStax is a useful free textbook library. Its search page is included
     # as a further-reading option; no private API or paid key is required.
     openstax_url = "https://openstax.org/search?query=" + quote_plus(_question_topic(question))
-    search_results.append({
+    search_results.insert(0, {
         "title": "OpenStax free textbooks: " + _question_topic(question),
         "url": openstax_url,
         "provider": "OpenStax"
