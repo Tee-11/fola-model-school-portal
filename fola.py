@@ -3583,7 +3583,7 @@ def delete_news(news_id):
 import re
 import html
 from html.parser import HTMLParser
-from urllib.parse import quote_plus, urlparse, parse_qs
+from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
@@ -3619,8 +3619,7 @@ def extract_note_text(filename, file_bytes):
             for row in sheet.iter_rows(values_only=True):
                 pieces.append(" ".join(str(v) for v in row if v is not None))
     elif ext == ".ods":
-        sheets = read_ods(file_bytes)
-        for rows in sheets.values():
+        for rows in read_ods(file_bytes).values():
             for row in rows:
                 pieces.append(" ".join(str(v) for v in row if v is not None))
     elif ext in {".doc", ".ppt", ".xls"}:
@@ -3630,29 +3629,45 @@ def extract_note_text(filename, file_bytes):
                 note_file.write(file_bytes)
             completed = subprocess.run(
                 ["soffice", "--headless", "--convert-to", "txt:Text", "--outdir", temp_dir, input_path],
-                capture_output=True,
-                text=True,
-                timeout=25
+                capture_output=True, text=True, timeout=25
             )
             output_path = os.path.join(temp_dir, "uploaded-note.txt")
             if completed.returncode != 0 or not os.path.exists(output_path):
                 return ""
             with open(output_path, "r", encoding="utf-8", errors="replace") as text_file:
                 return text_file.read()
-    else:
-        return ""
-
     return "\n".join(pieces)
 
 
+_TUTOR_STOP_WORDS = {
+    "what", "is", "are", "was", "were", "the", "a", "an", "of", "in", "on",
+    "to", "for", "and", "or", "by", "with", "from", "explain", "define",
+    "describe", "tell", "me", "about", "please", "can", "you", "give", "show",
+    "how", "does", "do", "it", "full", "details", "detail", "briefly",
+    "write", "short", "note", "notes", "discuss", "state", "list", "mention"
+}
+
+
 def _tokens(value):
-    stop_words = {"what","is","are","was","were","the","a","an","of","in","on","to","for","and","or","by","with","from","explain","define","describe","tell","me","about","please","can","you","give","show","how","does","do","it"}
-    return {word for word in re.findall(r"[a-z0-9]{2,}", (value or "").lower()) if word not in stop_words}
+    return {
+        word for word in re.findall(r"[a-z0-9]{2,}", (value or "").lower())
+        if word not in _TUTOR_STOP_WORDS
+    }
+
+
+def _question_topic(question):
+    """Remove instruction words so searches focus on the actual subject."""
+    words = re.findall(r"[a-z0-9]+", (question or "").lower())
+    topic_words = [w for w in words if w not in _TUTOR_STOP_WORDS]
+    topic = " ".join(topic_words).strip()
+    if topic and "motion" in topic.split():
+        return topic + " physics"
+    return topic or (question or "").strip()
 
 
 @lru_cache(maxsize=160)
 def _cached_note_text(note_path, filename):
-    """Keep extracted note text in this app process to avoid repeated downloads."""
+    """Cache extracted note text within this running app process."""
     data = download_from_storage(note_path)
     if not data:
         return ""
@@ -3661,29 +3676,28 @@ def _cached_note_text(note_path, filename):
 
 def _search_one_note(row, question_terms):
     try:
-        text_content = _cached_note_text(
-            row["note_path"], row.get("note_filename") or ""
-        )
-        if not text_content.strip():
+        content = _cached_note_text(row["note_path"], row.get("note_filename") or "")
+        if not content.strip():
             return []
         found = []
         sentences = [
-            sentence.strip()
-            for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", text_content)
-            if 25 < len(sentence.strip()) < 900
+            re.sub(r"\s+", " ", sentence).strip()
+            for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", content)
+            if 30 < len(sentence.strip()) < 900
         ]
         for sentence in sentences:
-            terms = _tokens(sentence)
-            overlap = len(question_terms & terms)
-            minimum_overlap = 1 if len(question_terms) == 1 else 2
-            if overlap < minimum_overlap:
+            sentence_terms = _tokens(sentence)
+            overlap = len(question_terms & sentence_terms)
+            # Require a substantial match; one shared generic word is not an answer.
+            required = max(1, (len(question_terms) + 1) // 2)
+            if overlap < required:
                 continue
             score = overlap / max(1, len(question_terms))
-            if score < 0.50:
+            if score < 0.60:
                 continue
             found.append({
                 "score": score,
-                "answer": sentence[:500],
+                "answer": sentence[:650],
                 "subject": row["subject_name"],
                 "class_name": row["class_name"],
                 "department": row["department"],
@@ -3697,13 +3711,12 @@ def _search_one_note(row, question_terms):
 
 
 def search_uploaded_notes(question, limit=5):
-    """Search all classes in parallel; reuse extracted text on repeat questions."""
+    """Search notes across every class, department and term."""
     conn = get_db()
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT id, subject_name, class_name, department, term,
-                   note_path, note_filename
+            SELECT id, subject_name, class_name, department, term, note_path, note_filename
             FROM subjects
             WHERE note_path IS NOT NULL AND TRIM(note_path) <> ''
             ORDER BY id DESC
@@ -3712,193 +3725,120 @@ def search_uploaded_notes(question, limit=5):
     finally:
         conn.close()
 
-    question_terms = _tokens(question)
-    if not question_terms:
+    terms = _tokens(question)
+    if not terms:
         return []
-    # Parallel downloads speed up the first search; cached text makes later
-    # searches much faster without repeatedly contacting Supabase.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        batches = pool.map(lambda row: _search_one_note(row, question_terms), rows)
+        batches = pool.map(lambda row: _search_one_note(row, terms), rows)
         matches = [match for batch in batches for match in batch]
     matches.sort(key=lambda item: item["score"], reverse=True)
-    # Return a short direct answer made from the best matching note sentences.
+
     selected = []
     seen = set()
     for item in matches:
-        sentence = item["answer"].strip()
-        key = sentence.lower()
+        key = item["answer"].lower()
         if key in seen:
             continue
         seen.add(key)
         selected.append(item)
-        if len(selected) == 3:
+        if len(selected) >= 4:
             break
-    if selected:
+
+    # Do not label weak keyword fragments as a school-note answer.
+    if selected and selected[0]["score"] >= 0.60:
         selected[0]["answer_text"] = " ".join(item["answer"] for item in selected)
-    return selected
+        return selected
+    return []
 
 
-class _GoogleResultParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.results = []
-        self.current = None
-        self.in_anchor = False
-        self.in_snippet = False
-        self.snippet_target = None
+def _wikipedia_search(question):
+    """Find a relevant article, then retrieve its actual article text."""
+    topic = _question_topic(question)
+    query = topic
+    if len(_tokens(topic)) == 1:
+        query += " definition"
+    search_url = (
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json"
+        "&utf8=1&srlimit=6&srsearch=" + quote_plus(query)
+    )
+    headers = {"User-Agent": "FolaSchoolTutor/1.0 (educational school portal)"}
+    req = Request(search_url, headers=headers)
+    with urlopen(req, timeout=7) as response:
+        payload = json.loads(response.read(1000000).decode("utf-8", errors="replace"))
 
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        classes = attrs.get("class", "")
-        if tag in {"div", "span"} and (
-            "VwiC3b" in classes or "IsZvec" in classes or "result__snippet" in classes
-        ) and self.results:
-            self.in_snippet = True
-            self.snippet_target = self.results[-1]
-        if tag == "a":
-            href = attrs.get("href", "")
-            if href.startswith("/url?"):
-                parsed = parse_qs(urlparse(href).query)
-                href = (parsed.get("q") or [""])[0]
-            if href.startswith("http") and "google.com" not in urlparse(href).netloc:
-                self.current = {"url": href, "title": "", "snippet": ""}
-                self.in_anchor = True
-
-    def handle_data(self, data):
-        if self.in_anchor and self.current:
-            self.current["title"] += data
-        elif self.in_snippet and self.snippet_target is not None:
-            self.snippet_target["snippet"] += data
-
-    def handle_endtag(self, tag):
-        if tag == "a" and self.in_anchor and self.current:
-            title = " ".join(self.current["title"].split())
-            if len(title) > 8 and not any(x["url"] == self.current["url"] for x in self.results):
-                self.current["title"] = title[:180]
-                self.current["snippet"] = self.current["snippet"][:650]
-                self.results.append(self.current)
-            self.current = None
-            self.in_anchor = False
-        if tag in {"div", "span"} and self.in_snippet:
-            self.in_snippet = False
-            self.snippet_target = None
-
-
-def _make_concise_web_answer(question, article_text):
-    """Return answer sentences, prioritising the exact concept asked."""
-    sentences = [
-        re.sub(r"\s+", " ", part).strip()
-        for part in re.split(r"(?<=[.!?])\s+", article_text or "")
-        if 35 < len(part.strip()) < 550
-    ]
-    q = (question or "").lower()
-    terms = _tokens(question)
+    topic_terms = _tokens(topic)
+    hits = payload.get("query", {}).get("search", [])
     ranked = []
-
-    asks_first_law = "first law" in q or "1st law" in q
-    asks_second_law = "second law" in q or "2nd law" in q
-    asks_third_law = "third law" in q or "3rd law" in q
-
-    for sentence in sentences:
-        lower = sentence.lower()
-        overlap = len(terms & _tokens(sentence))
-        score = overlap / max(1, len(terms))
-        if asks_first_law:
-            if "first law" in lower or "law of inertia" in lower:
-                score += 3
-            elif "second law" in lower or "third law" in lower:
-                score -= 3
-        elif asks_second_law:
-            if "second law" in lower:
-                score += 3
-            elif "first law" in lower or "third law" in lower:
-                score -= 3
-        elif asks_third_law:
-            if "third law" in lower:
-                score += 3
-            elif "first law" in lower or "second law" in lower:
-                score -= 3
-        ranked.append((score, sentence))
-
+    for hit in hits:
+        title = hit.get("title", "")
+        title_terms = _tokens(title)
+        overlap = len(topic_terms & title_terms)
+        score = overlap / max(1, len(topic_terms))
+        # Penalise pages whose title does not identify the requested topic.
+        if score >= 0.5:
+            ranked.append((score, hit))
+    if not ranked:
+        return None
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    chosen = [sentence for score, sentence in ranked if score > 0.15][:2]
 
-    # If the student asks for a named law, never answer with only the history
-    # or general introduction to the topic.
-    if asks_first_law:
-        direct = next((s for s in chosen if "first law" in s.lower() or "law of inertia" in s.lower()), None)
-        if direct:
-            chosen.remove(direct)
-            chosen.insert(0, direct)
-    answer = " ".join(chosen)
-    return answer[:550]
-
-
-def search_wikipedia_web(question, limit=3):
-    """Fetch article extracts from Wikipedia's free public search API."""
-    try:
-        search_url = "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=3&srsearch=" + quote_plus(question)
-        req = Request(search_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
-        with urlopen(req, timeout=4) as response:
-            payload = json.loads(response.read(1000000).decode("utf-8", errors="replace"))
-        results = []
-        for hit in payload.get("query", {}).get("search", [])[:1]:
-            title = hit.get("title", "").strip()
-            if not title:
-                continue
-            # Fetch the article text, not only its introduction. The lead often
-            # gives history but omits the actual definition or law requested.
-            summary_url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&redirects=1&titles=" + quote_plus(title)
-            summary_req = Request(summary_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
-            with urlopen(summary_req, timeout=4) as response:
-                data = json.loads(response.read(1200000).decode("utf-8", errors="replace"))
-            pages = data.get("query", {}).get("pages", {})
-            page = next(iter(pages.values()), {})
-            extract = re.sub(r"\s+", " ", page.get("extract", "")).strip()
-            if extract:
-                results.append({
-                    "title": page.get("title", title),
-                    "url": "https://en.wikipedia.org/wiki/" + quote_plus(title.replace(" ", "_")),
-                    "snippet": _make_concise_web_answer(question, extract)
-                })
-        return results
-    except Exception as exc:
-        print("WIKIPEDIA SEARCH ERROR:", repr(exc))
-        return []
+    for _, hit in ranked[:3]:
+        title = hit.get("title", "").strip()
+        if not title:
+            continue
+        extract_url = (
+            "https://en.wikipedia.org/w/api.php?action=query&prop=extracts"
+            "&explaintext=1&exsectionformat=plain&format=json&redirects=1&exchars=12000&titles="
+            + quote_plus(title)
+        )
+        req = Request(extract_url, headers=headers)
+        with urlopen(req, timeout=7) as response:
+            data = json.loads(response.read(1500000).decode("utf-8", errors="replace"))
+        pages = data.get("query", {}).get("pages", {})
+        page = next(iter(pages.values()), {})
+        extract = re.sub(r"\s+", " ", page.get("extract", "")).strip()
+        if len(extract) < 100:
+            continue
+        # Return the article's introductory explanation, not arbitrary matching sentences.
+        paragraphs = [
+            p.strip() for p in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", extract)
+            if len(p.strip()) > 35
+        ]
+        if not paragraphs:
+            continue
+        asks_for_detail = bool(re.search(r"\b(full details|in detail|explain|discuss)\b", question, re.I))
+        answer = " ".join(paragraphs[:4 if asks_for_detail else 2])
+        return {
+            "title": page.get("title", title),
+            "url": "https://en.wikipedia.org/wiki/" + quote_plus(title.replace(" ", "_")),
+            "snippet": answer[:2800]
+        }
+    return None
 
 
 def search_google_web(question, limit=5):
-    """Try Google web search without an API key; use a free web-search fallback if blocked."""
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; FolaSchoolTutor/1.0)"}
-    google_url = "https://www.google.com/search?q=" + quote_plus(question + " education")
+    """
+    Use a no-key public web search route. Wikipedia article text is used as
+    the answer source when a relevant article exists; otherwise show search links.
+    """
+    # Try a direct Google search link for the student, but do not pretend an
+    # unverified Google snippet is a complete answer.
+    google_link = "https://www.google.com/search?q=" + quote_plus(question)
     try:
-        req = Request(google_url, headers=headers)
-        with urlopen(req, timeout=4) as response:
-            page = response.read(1500000).decode("utf-8", errors="replace")
-        parser = _GoogleResultParser()
-        parser.feed(page)
-        useful_results = [item for item in parser.results if len((item.get("snippet") or "").strip()) >= 45]
-        if useful_results:
-            return useful_results[:limit]
+        article = _wikipedia_search(question)
+        if article:
+            article["search_url"] = google_link
+            return [article]
     except Exception as exc:
-        print("GOOGLE SEARCH UNAVAILABLE:", repr(exc))
+        print("AI TUTOR ARTICLE SEARCH ERROR:", repr(exc))
 
-    # Google may block automated requests. DuckDuckGo provides a no-key fallback.
-    try:
-        url = "https://html.duckduckgo.com/html/?q=" + quote_plus(question + " education")
-        req = Request(url, headers=headers)
-        with urlopen(req, timeout=4) as response:
-            page = response.read(1500000).decode("utf-8", errors="replace")
-        parser = _GoogleResultParser()
-        parser.feed(page)
-        useful_results = [item for item in parser.results if len((item.get("snippet") or "").strip()) >= 45]
-        if useful_results:
-            return useful_results[:limit]
-    except Exception as exc:
-        print("WEB SEARCH ERROR:", repr(exc))
-
-    # If search engines block automated requests, fetch a readable article extract.
-    return search_wikipedia_web(question, limit=3)
+    return [{
+        "title": "Google search results for: " + question[:100],
+        "url": google_link,
+        "snippet": (
+            "I could not retrieve a reliable article extract automatically. "
+            "Open the Google results to review sources. I have not invented an answer."
+        )
+    }]
 
 
 @app.route("/ai-tutor", methods=["GET", "POST"])
@@ -3916,14 +3856,19 @@ def ai_tutor():
         elif len(question) > 500:
             search_error = "Please keep your question under 500 characters."
         else:
-            answers = search_uploaded_notes(question)
+            try:
+                answers = search_uploaded_notes(question)
+            except Exception as exc:
+                print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
+                answers = []
+
             if answers:
                 source_type = "school_notes"
             else:
                 answers = search_google_web(question)
                 source_type = "web" if answers else ""
                 if not answers:
-                    search_error = "No results were found. Please try rephrasing your question."
+                    search_error = "I could not find a reliable answer. Please try rephrasing the question."
 
     return render_template(
         "ai_tutor.html",
@@ -3934,6 +3879,8 @@ def ai_tutor():
     )
 
 # ---------------- END FOLA AI TUTOR ----------------
+
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
