@@ -8,3 +8,4 @@ pandas
 xlrd
 gunicorn
 pypdf
+google-genai
