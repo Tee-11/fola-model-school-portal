@@ -3754,6 +3754,64 @@ def search_uploaded_notes(question, limit=5):
     return []
 
 
+
+def generate_gemini_tutor_answer(question, note_matches=None):
+    """Generate a school-level explanation with Gemini, optionally grounded in uploaded notes."""
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    from google import genai
+
+    note_context = ""
+    if note_matches:
+        note_lines = []
+        for item in note_matches[:4]:
+            note_lines.append(
+                f"Subject: {item.get('subject', 'Unknown')} | "
+                f"Class: {item.get('class_name', 'Unknown')} | "
+                f"Term: {item.get('term', 'Unknown')}\n"
+                f"Relevant note text: {item.get('answer', '')}"
+            )
+        note_context = "\n\n".join(note_lines)
+
+    prompt = f"""
+You are Fola AI Tutor, a careful and friendly school tutor for Nigerian secondary-school students.
+
+Answer the student's question clearly and accurately using age-appropriate language.
+Organise the explanation with a short definition, clear points or steps, and a simple example when useful.
+For calculations, show the working.
+Do not invent facts. If the question is unclear, explain what is unclear.
+Do not claim that you consulted a textbook or source unless that source is included below.
+
+Uploaded school-note extracts (when available):
+{note_context or "No matching uploaded note extracts were found."}
+
+Student's question:
+{question}
+
+Give the student a complete, helpful answer. If uploaded notes are relevant, prioritise them while correcting obvious errors carefully.
+""".strip()
+
+    client = genai.Client(api_key=api_key)
+    try:
+        response = client.models.generate_content(
+            model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+            contents=prompt,
+            config={"temperature": 0.3}
+        )
+        answer_text = (response.text or "").strip()
+        if not answer_text:
+            raise RuntimeError("Gemini returned an empty answer.")
+        return {
+            "title": "Fola AI Tutor",
+            "snippet": answer_text,
+            "sources": [],
+            "note_context_used": bool(note_matches)
+        }
+    finally:
+        client.close()
+
 def _http_json(url, timeout=6):
     req = Request(url, headers={
         "User-Agent": "FolaSchoolTutor/1.0 (free educational research; contact: school portal)"
@@ -4134,13 +4192,21 @@ def ai_tutor():
                 print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
                 answers = []
 
-            if answers:
-                source_type = "school_notes"
-            else:
-                answers = search_google_web(question)
-                source_type = "web" if answers else ""
-                if not answers:
-                    search_error = "The free research sources are temporarily unavailable. Please try again."
+            note_matches = answers
+            try:
+                answers = [generate_gemini_tutor_answer(question, note_matches)]
+                source_type = "gemini"
+            except Exception as exc:
+                print("GEMINI AI TUTOR ERROR:", repr(exc))
+                if note_matches:
+                    answers = note_matches
+                    source_type = "school_notes"
+                    search_error = "Gemini is temporarily unavailable. Showing matching uploaded school notes instead."
+                else:
+                    answers = search_google_web(question)
+                    source_type = "web" if answers else ""
+                    if not answers:
+                        search_error = "Gemini and the free research sources are temporarily unavailable. Please try again."
 
     return render_template(
         "ai_tutor.html",
