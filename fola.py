@@ -3785,22 +3785,53 @@ class _GoogleResultParser(HTMLParser):
 
 
 def _make_concise_web_answer(question, article_text):
-    """Select a few useful sentences instead of displaying a whole article."""
+    """Return answer sentences, prioritising the exact concept asked."""
     sentences = [
         re.sub(r"\s+", " ", part).strip()
         for part in re.split(r"(?<=[.!?])\s+", article_text or "")
-        if len(part.strip()) > 35
+        if 35 < len(part.strip()) < 550
     ]
+    q = (question or "").lower()
     terms = _tokens(question)
     ranked = []
+
+    asks_first_law = "first law" in q or "1st law" in q
+    asks_second_law = "second law" in q or "2nd law" in q
+    asks_third_law = "third law" in q or "3rd law" in q
+
     for sentence in sentences:
+        lower = sentence.lower()
         overlap = len(terms & _tokens(sentence))
-        if overlap:
-            ranked.append((overlap / max(1, len(terms)), sentence))
+        score = overlap / max(1, len(terms))
+        if asks_first_law:
+            if "first law" in lower or "law of inertia" in lower:
+                score += 3
+            elif "second law" in lower or "third law" in lower:
+                score -= 3
+        elif asks_second_law:
+            if "second law" in lower:
+                score += 3
+            elif "first law" in lower or "third law" in lower:
+                score -= 3
+        elif asks_third_law:
+            if "third law" in lower:
+                score += 3
+            elif "first law" in lower or "second law" in lower:
+                score -= 3
+        ranked.append((score, sentence))
+
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    chosen = [sentence for score, sentence in ranked[:3] if score >= 0.15]
-    answer = " ".join(chosen) if chosen else " ".join(sentences[:2])
-    return answer[:650]
+    chosen = [sentence for score, sentence in ranked if score > 0.15][:2]
+
+    # If the student asks for a named law, never answer with only the history
+    # or general introduction to the topic.
+    if asks_first_law:
+        direct = next((s for s in chosen if "first law" in s.lower() or "law of inertia" in s.lower()), None)
+        if direct:
+            chosen.remove(direct)
+            chosen.insert(0, direct)
+    answer = " ".join(chosen)
+    return answer[:550]
 
 
 def search_wikipedia_web(question, limit=3):
@@ -3815,7 +3846,9 @@ def search_wikipedia_web(question, limit=3):
             title = hit.get("title", "").strip()
             if not title:
                 continue
-            summary_url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&format=json&redirects=1&titles=" + quote_plus(title)
+            # Fetch the article text, not only its introduction. The lead often
+            # gives history but omits the actual definition or law requested.
+            summary_url = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&redirects=1&titles=" + quote_plus(title)
             summary_req = Request(summary_url, headers={"User-Agent": "FolaSchoolTutor/1.0 (school learning portal)"})
             with urlopen(summary_req, timeout=4) as response:
                 data = json.loads(response.read(1200000).decode("utf-8", errors="replace"))
