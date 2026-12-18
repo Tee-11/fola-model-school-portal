@@ -3677,29 +3677,49 @@ def search_uploaded_notes(question, limit=5):
             if not text_content.strip():
                 continue
 
-            paragraphs = [p.strip() for p in re.split(r"[\r\n]+", text_content) if len(p.strip()) > 35]
-            for paragraph in paragraphs:
-                terms = _tokens(paragraph)
+            # Rank individual sentences rather than returning whole note paragraphs.
+            sentences = [
+                sentence.strip()
+                for sentence in re.split(r"(?<=[.!?])\\s+|[\\r\\n]+", text_content)
+                if len(sentence.strip()) > 25
+            ]
+            for sentence in sentences:
+                terms = _tokens(sentence)
                 overlap = len(question_terms & terms)
-                if overlap:
-                    score = overlap / max(1, len(question_terms))
-                    minimum_overlap = 1 if len(question_terms) == 1 else 2
-                    if overlap < minimum_overlap or score < 0.35:
-                        continue
-                    matches.append({
-                        "score": score,
-                        "excerpt": paragraph[:1100],
-                        "subject": row["subject_name"],
-                        "class_name": row["class_name"],
-                        "department": row["department"],
-                        "term": row["term"],
-                        "filename": row.get("note_filename") or "Uploaded note"
-                    })
+                minimum_overlap = 1 if len(question_terms) == 1 else 2
+                if overlap < minimum_overlap:
+                    continue
+                score = overlap / max(1, len(question_terms))
+                if score < 0.50:
+                    continue
+                matches.append({
+                    "score": score,
+                    "answer": sentence[:700],
+                    "subject": row["subject_name"],
+                    "class_name": row["class_name"],
+                    "department": row["department"],
+                    "term": row["term"],
+                    "filename": row.get("note_filename") or "Uploaded note"
+                })
         except Exception as exc:
             print("AI TUTOR NOTE SEARCH ERROR:", repr(exc))
 
     matches.sort(key=lambda item: item["score"], reverse=True)
-    return [item for item in matches[:limit] if item["score"] >= 0.35]
+    # Return a short direct answer made from the best matching note sentences.
+    selected = []
+    seen = set()
+    for item in matches:
+        sentence = item["answer"].strip()
+        key = sentence.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append(item)
+        if len(selected) == 3:
+            break
+    if selected:
+        selected[0]["answer_text"] = " ".join(item["answer"] for item in selected)
+    return selected
 
 
 class _GoogleResultParser(HTMLParser):
