@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unlock Master Admin Vault</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+body{font-family:Arial,sans-serif;background:#eef2f6;color:#222}
+.panel{max-width:480px;width:90%;margin:8vh auto;background:white;padding:26px;border-radius:12px;box-shadow:0 4px 14px #00000012}
+input{width:100%;box-sizing:border-box;padding:13px;margin:10px 0 16px}
+button{background:#164a7a;color:white;padding:12px 16px;border:0;border-radius:6px;cursor:pointer;width:100%}
+.hint{color:#555;line-height:1.5}
+</style>
+</head>
+<body>
+<main class="panel">
+<h1>Unlock Master Admin Vault</h1>
+<p class="hint">Use a registered device passkey for fingerprint, face or device verification. Alternatively, enter your separate Vault PIN.</p>
+{% with messages=get_flashed_messages() %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endwith %}
+<button type="button" id="passkeyUnlock">Unlock with fingerprint / face / passkey</button>
+<p id="passkeyMessage" role="status"></p>
+<hr>
+<form method="POST">
+<label>Vault PIN</label>
+<input type="password" name="pin" inputmode="numeric" minlength="6" maxlength="12" required>
+<button type="submit">Unlock with PIN</button>
+</form>
+</main>
+<script>
+const b64ToBuf=value=>{const s=value.replace(/-/g,'+').replace(/_/g,'/');const raw=atob(s);return Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer;};
+const bufToB64=value=>{const bytes=new Uint8Array(value);let raw='';bytes.forEach(b=>raw+=String.fromCharCode(b));return btoa(raw).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+function encodeOptions(o){o.challenge=b64ToBuf(o.challenge);if(o.allowCredentials)o.allowCredentials=o.allowCredentials.map(c=>({...c,id:b64ToBuf(c.id)}));return o;}
+function serialise(v){if(v instanceof ArrayBuffer)return bufToB64(v);if(ArrayBuffer.isView(v))return bufToB64(v.buffer);if(Array.isArray(v))return v.map(serialise);if(v&&typeof v==='object'){const out={};for(const k of Object.keys(v))out[k]=serialise(v[k]);return out;}return v;}
+document.getElementById('passkeyUnlock').addEventListener('click',async()=>{
+ const msg=document.getElementById('passkeyMessage'),btn=document.getElementById('passkeyUnlock');btn.disabled=true;msg.textContent='Waiting for device verification...';
+ try{
+  if(!window.PublicKeyCredential||!navigator.credentials)throw new Error('This browser does not support passkeys. Use your Vault PIN.');
+  const start=await fetch('{{ url_for("master_vault_passkey_auth_options") }}',{method:'POST',headers:{'Content-Type':'application/json'}});
+  const options=await start.json();if(!start.ok)throw new Error(options.error||'Could not start passkey verification.');
+  const c=await navigator.credentials.get({publicKey:encodeOptions(options)});
+  const payload=serialise({id:c.id,rawId:c.rawId,type:c.type,response:{authenticatorData:c.response.authenticatorData,clientDataJSON:c.response.clientDataJSON,signature:c.response.signature,userHandle:c.response.userHandle},clientExtensionResults:c.getClientExtensionResults(),authenticatorAttachment:c.authenticatorAttachment});
+  const done=await fetch('{{ url_for("master_vault_passkey_auth_verify") }}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const result=await done.json();if(!done.ok)throw new Error(result.error||'Verification failed.');location.href=result.redirect;
+ }catch(e){msg.textContent=e.message||'Verification failed. Use your Vault PIN instead.';}finally{btn.disabled=false;}
+});
+</script>
+</body>
+</html>
