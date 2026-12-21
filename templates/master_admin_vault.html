@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Master Admin Vault - Fola Model Schools</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+body{font-family:Arial,sans-serif;background:#eef2f6;color:#222;margin:0}
+header{background:#071a33;color:white;padding:18px 5%;display:flex;justify-content:space-between;align-items:center}
+main{width:94%;max-width:1200px;margin:28px auto}
+.panel{background:white;padding:22px;border-radius:12px;margin-bottom:18px;box-shadow:0 4px 14px #00000012}
+.notice{background:#fff4d6;padding:14px;border-radius:8px;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;min-width:850px}
+th,td{padding:11px;border:1px solid #ddd;text-align:left}
+th{background:#071a33;color:white}
+.table-wrap{overflow-x:auto}
+button,a.btn{background:#164a7a;color:white;padding:9px 13px;border:0;border-radius:6px;text-decoration:none;cursor:pointer}
+small{color:#666}
+</style>
+</head>
+<body>
+<header><h2>Master Admin Vault</h2><a class="btn" href="{{ url_for('admin') }}">Back to Admin Dashboard</a></header>
+<main>
+<div class="panel">
+<h2>New account directory</h2>
+<p>Only accounts registered after the Vault was activated appear here. Existing accounts are not imported.</p>
+<p><small>Passwords are stored as secure hashes and cannot be viewed. Use Reset Password to issue a temporary password.</small></p>
+</div>
+{% if temporary_password %}
+<div class="panel notice">
+<strong>Temporary password — show this to the account holder now:</strong>
+<p style="font-size:22px;font-weight:bold">{{ temporary_password }}</p>
+<small>This password is displayed only once. The user must change it after signing in.</small>
+</div>
+{% endif %}
+<div class="panel table-wrap">
+<table>
+<thead><tr><th>Name</th><th>Username</th><th>Account type</th><th>Class</th><th>Department</th><th>Registration date</th><th>Status</th><th>Password recovery</th></tr></thead>
+<tbody>
+{% for account in accounts %}
+<tr>
+<td>{{ account.name }}</td><td>{{ account.name }}</td><td>{{ account.account_type|title }}</td>
+<td>{{ account.class_name or "—" }}</td><td>{{ account.department or "—" }}</td>
+<td>{{ account.registered_at.strftime("%d %b %Y %H:%M") if account.registered_at else "—" }}</td>
+<td>{{ "Active" if account.active else "Inactive" }}</td>
+<td><form method="POST" action="{{ url_for('master_admin_reset_password', vault_id=account.id) }}" onsubmit="return confirm('Generate a temporary password for this account?')"><button type="submit">Reset Password</button></form></td>
+</tr>
+{% else %}
+<tr><td colspan="8">No new accounts have been registered since Vault activation.</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
+</main>
+</body></html>
