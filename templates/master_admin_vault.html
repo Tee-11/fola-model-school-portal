@@ -20,7 +20,7 @@ small{color:#666}
 </style>
 </head>
 <body>
-<header><h2>Master Admin Vault</h2><a class="btn" href="{{ url_for('admin') }}">Back to Admin Dashboard</a></header>
+<header><h2>Master Admin Vault</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="{{ url_for('master_vault_security') }}">Security &amp; Devices</a><form method="POST" action="{{ url_for('master_vault_lock') }}"><button type="submit">Lock Vault</button></form><a class="btn" href="{{ url_for('admin') }}">Back to Admin Dashboard</a></div></header>
 <main>
 <div class="panel">
 <h2>New account directory</h2>
