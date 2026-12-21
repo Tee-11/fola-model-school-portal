@@ -116,7 +116,7 @@
 document.addEventListener("DOMContentLoaded",function(){
  const box=document.getElementById("tutor-messages");
  if(box) box.scrollTop=box.scrollHeight;
- const form=document.querySelector(".tutor-compose form");
+ const form=document.querySelector("form.tutor-compose");
  if(form){
   form.addEventListener("submit",function(){
    const button=form.querySelector('button[type="submit"]');
