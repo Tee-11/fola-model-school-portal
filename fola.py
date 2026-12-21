@@ -216,6 +216,17 @@ def init_db():
             )
         """)
 
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS master_vault_audit (
+                id SERIAL PRIMARY KEY,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                account_name TEXT,
+                account_type TEXT,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
         cur.execute("ALTER TABLE students ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE teachers ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE admins ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
@@ -1285,11 +1296,21 @@ def master_admin_vault():
         cur = conn.cursor()
         cur.execute("""
             SELECT id, account_type, account_id, name, class_name, department,
-                   registered_at, active
+                   (registered_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS registered_at,
+                   active
             FROM master_vault_accounts
             ORDER BY registered_at DESC
         """)
         accounts = cur.fetchall()
+
+        cur.execute("""
+            SELECT actor, action, account_name, account_type,
+                   (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS created_at
+            FROM master_vault_audit
+            ORDER BY created_at DESC
+            LIMIT 100
+        """)
+        audit_logs = cur.fetchall()
     finally:
         conn.close()
 
@@ -1297,6 +1318,7 @@ def master_admin_vault():
     return render_template(
         "master_admin_vault.html",
         accounts=accounts,
+        audit_logs=audit_logs,
         temporary_password=temporary_password
     )
 
@@ -1334,6 +1356,10 @@ def master_admin_reset_password(vault_id):
             flash("The account no longer exists.")
             return redirect(url_for("master_admin_vault"))
 
+        cur.execute("""
+            INSERT INTO master_vault_audit (actor, action, account_name, account_type)
+            VALUES (%s, 'password_reset', %s, %s)
+        """, (session.get("admin"), account["name"], account["account_type"]))
         conn.commit()
     finally:
         conn.close()
@@ -3202,6 +3228,12 @@ def delete_student():
             (student["id"],)
         )
 
+        cur.execute("""
+            UPDATE master_vault_accounts
+            SET active = FALSE
+            WHERE account_type = 'student' AND account_id = %s
+        """, (student["id"],))
+
         cur.execute(
             """
             DELETE FROM students
@@ -3274,6 +3306,12 @@ def delete_admin(admin_id):
             return redirect(
                 url_for("admin", section="admins")
             )
+
+        cur.execute("""
+            UPDATE master_vault_accounts
+            SET active = FALSE
+            WHERE account_type = 'admin' AND account_id = %s
+        """, (admin_id,))
 
         cur.execute(
             """
@@ -3414,6 +3452,16 @@ def delete_teacher():
     try:
 
         cur = conn.cursor()
+
+        cur.execute("""
+            UPDATE master_vault_accounts
+            SET active = FALSE
+            WHERE account_type = 'teacher'
+              AND account_id IN (
+                  SELECT id FROM teachers
+                  WHERE LOWER(TRIM(name)) = LOWER(TRIM(%s))
+              )
+        """, (teacher_name,))
 
         cur.execute(
             """
