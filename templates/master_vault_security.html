@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Master Admin Vault Security</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+body{font-family:Arial,sans-serif;background:#eef2f6;color:#222;margin:0}
+main{max-width:850px;width:92%;margin:28px auto}
+.panel{background:white;padding:22px;border-radius:12px;margin-bottom:18px;box-shadow:0 4px 14px #00000012}
+input{display:block;width:100%;padding:12px;margin:8px 0 14px;box-sizing:border-box}
+button,a.btn{background:#164a7a;color:white;padding:10px 14px;border:0;border-radius:6px;text-decoration:none;cursor:pointer}
+.hint{color:#555;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+<div class="panel">
+<h1>Master Admin Vault Security</h1>
+<p class="hint">Create a separate 6–12 digit Vault PIN. You can use it on devices without passkeys. A registered passkey asks your device for its supported fingerprint, face recognition or screen-lock verification. Fola does not receive or store biometric images.</p>
+{% with messages=get_flashed_messages() %}{% for message in messages %}<p>{{ message }}</p>{% endfor %}{% endwith %}
+<form method="POST">
+{% if has_pin %}<label>Current Vault PIN</label><input name="current_pin" type="password" inputmode="numeric" required>{% endif %}
+<label>{{ "New Vault PIN" if has_pin else "Create Vault PIN" }}</label>
+<input name="new_pin" type="password" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required>
+<label>Confirm Vault PIN</label>
+<input name="confirm_pin" type="password" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required>
+<button type="submit">Save PIN</button>
+</form>
+</div>
+{% if has_pin %}
+<div class="panel">
+<h2>Register this device</h2>
+<p class="hint">Open this page on the phone or computer you want to trust. Your device will display its own verification prompt.</p>
+<label>Device name</label><input id="deviceName" maxlength="80" value="My trusted device">
+<button type="button" id="registerPasskey">Register fingerprint / face passkey</button>
+<p id="passkeyMessage" role="status"></p>
+</div>
+<div class="panel">
+<h2>Trusted devices</h2>
+{% if passkeys %}
+{% for item in passkeys %}
+<div style="padding:12px 0;border-bottom:1px solid #ddd">
+<strong>{{ item.device_name }}</strong><br>
+<small>Added {{ item.created_at.strftime("%d %b %Y %H:%M") if item.created_at else "—" }} (Nigeria time)</small>
+<form method="POST" action="{{ url_for('master_vault_remove_passkey', passkey_id=item.id) }}" onsubmit="return confirm('Remove this trusted device?')">
+<button type="submit" style="margin-top:8px;background:#a32626">Remove device</button>
+</form>
+</div>
+{% endfor %}
+{% else %}<p>No passkeys registered yet. Your PIN remains available.</p>{% endif %}
+</div>
+{% endif %}
+<div class="panel"><a class="btn" href="{{ url_for('master_admin_vault') }}">Back to Vault</a></div>
+</main>
+<script>
+const b64ToBuf = value => { const s=value.replace(/-/g,'+').replace(/_/g,'/'); const raw=atob(s); return Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer; };
+const bufToB64 = value => { const bytes=new Uint8Array(value); let raw=''; bytes.forEach(b=>raw+=String.fromCharCode(b)); return btoa(raw).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); };
+function encodeOptions(o){o.challenge=b64ToBuf(o.challenge);if(o.user&&o.user.id)o.user.id=b64ToBuf(o.user.id);if(o.excludeCredentials)o.excludeCredentials=o.excludeCredentials.map(c=>({...c,id:b64ToBuf(c.id)}));return o;}
+function serialise(v){if(v instanceof ArrayBuffer)return bufToB64(v);if(ArrayBuffer.isView(v))return bufToB64(v.buffer);if(Array.isArray(v))return v.map(serialise);if(v&&typeof v==='object'){const out={};for(const k of Object.keys(v))out[k]=serialise(v[k]);return out;}return v;}
+document.getElementById('registerPasskey')?.addEventListener('click',async()=>{
+ const msg=document.getElementById('passkeyMessage'),btn=document.getElementById('registerPasskey');btn.disabled=true;msg.textContent='Preparing secure device registration...';
+ try{
+  if(!window.PublicKeyCredential||!navigator.credentials)throw new Error('This browser does not support passkeys.');
+  const start=await fetch('{{ url_for("master_vault_passkey_register_options") }}',{method:'POST',headers:{'Content-Type':'application/json'}});
+  const options=await start.json();if(!start.ok)throw new Error(options.error||'Could not start registration.');
+  const c=await navigator.credentials.create({publicKey:encodeOptions(options)});
+  const payload=serialise({id:c.id,rawId:c.rawId,type:c.type,response:{attestationObject:c.response.attestationObject,clientDataJSON:c.response.clientDataJSON,transports:c.response.getTransports?c.response.getTransports():[]},clientExtensionResults:c.getClientExtensionResults(),authenticatorAttachment:c.authenticatorAttachment});
+  const done=await fetch('{{ url_for("master_vault_passkey_register_verify") }}?device_name='+encodeURIComponent(document.getElementById('deviceName').value||'Trusted device'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const result=await done.json();if(!done.ok)throw new Error(result.error||'Registration failed.');
+  msg.textContent='Device registered successfully.';setTimeout(()=>location.reload(),1000);
+ }catch(e){msg.textContent=e.message||'Could not register this device.';}finally{btn.disabled=false;}
+});
+</script>
+</body>
+</html>
