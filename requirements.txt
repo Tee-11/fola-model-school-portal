@@ -12,3 +12,4 @@ google-genai
 Markdown
 bleach
 webauthn>=2.2,<3
+webauthn>=2.2,<3
