@@ -51,5 +51,18 @@ small{color:#666}
 {% endfor %}
 </tbody></table>
 </div>
+<div class="panel table-wrap">
+<h2>Vault activity history</h2>
+<p><small>Recent account recovery actions recorded by the Vault.</small></p>
+<table>
+<thead><tr><th>Date and time</th><th>Administrator</th><th>Action</th><th>Account</th><th>Account type</th></tr></thead>
+<tbody>
+{% for log in audit_logs %}
+<tr><td>{{ log.created_at.strftime("%d %b %Y %H:%M") if log.created_at else "—" }}</td><td>{{ log.actor }}</td><td>{{ log.action|replace("_", " ")|title }}</td><td>{{ log.account_name or "—" }}</td><td>{{ log.account_type or "—" }}</td></tr>
+{% else %}
+<tr><td colspan="5">No Vault activity has been recorded yet.</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
 </main>
 </body></html>
