@@ -350,6 +350,7 @@
             </a>
 
             {% if admin_name == "Admin" %}
+                <a href="{{ url_for('master_admin_vault') }}">Master Admin Vault</a>
                 <a href="{{ url_for('admin', section='admins') }}">
                     Administrators ({{ admin_count }})
                 </a>
