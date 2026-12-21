@@ -44,7 +44,7 @@ small{color:#666}
 <td>{{ account.class_name or "—" }}</td><td>{{ account.department or "—" }}</td>
 <td>{{ account.registered_at.strftime("%d %b %Y %H:%M") if account.registered_at else "—" }}</td>
 <td>{{ "Active" if account.active else "Inactive" }}</td>
-<td><form method="POST" action="{{ url_for('master_admin_reset_password', vault_id=account.id) }}" onsubmit="return confirm('Generate a temporary password for this account?')"><button type="submit">Reset Password</button></form></td>
+<td>{% if account.active %}<form method="POST" action="{{ url_for('master_admin_reset_password', vault_id=account.id) }}" onsubmit="return confirm('Generate a temporary password for this account?')"><button type="submit">Reset Password</button></form>{% else %}<small>Account deleted</small>{% endif %}</td>
 </tr>
 {% else %}
 <tr><td colspan="8">No new accounts have been registered since Vault activation.</td></tr>
