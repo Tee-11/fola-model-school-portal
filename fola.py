@@ -7,6 +7,7 @@ import uuid
 import zipfile
 import subprocess
 import time
+import secrets
 import bleach
 import markdown
 import xml.etree.ElementTree as ET
@@ -200,6 +201,24 @@ def init_db():
                 password TEXT NOT NULL
             )
         """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS master_vault_accounts (
+                id SERIAL PRIMARY KEY,
+                account_type TEXT NOT NULL CHECK (account_type IN ('student', 'teacher', 'admin')),
+                account_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                class_name TEXT,
+                department TEXT,
+                registered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                active BOOLEAN NOT NULL DEFAULT TRUE,
+                UNIQUE(account_type, account_id)
+            )
+        """)
+
+        cur.execute("ALTER TABLE students ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE teachers ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE admins ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
 
         cur.execute("""
             CREATE TABLE IF NOT EXISTS results (
@@ -1162,6 +1181,10 @@ def login():
                 session["class_name"] = student["class_name"]
                 session["department"] = student["department"]
 
+                if student.get("must_change_password"):
+                    session["password_change_type"] = "student"
+                    return redirect(url_for("change_password"))
+
                 return redirect(url_for("dashboard"))
 
         return render_template(
@@ -1202,6 +1225,10 @@ def login():
                 session["teacher_id"] = teacher["id"]
                 session["teacher_name"] = teacher["name"]
 
+                if teacher.get("must_change_password"):
+                    session["password_change_type"] = "teacher"
+                    return redirect(url_for("change_password"))
+
                 return redirect(url_for("teacher"))
 
         return render_template(
@@ -1216,6 +1243,17 @@ def login():
             clear_login_sessions()
 
             session["admin"] = admin_name
+            if admin_name != ADMIN_NAME:
+                conn = get_db()
+                try:
+                    cur = conn.cursor()
+                    cur.execute("SELECT must_change_password FROM admins WHERE LOWER(TRIM(name)) = LOWER(TRIM(%s))", (admin_name,))
+                    admin_state = cur.fetchone()
+                finally:
+                    conn.close()
+                if admin_state and admin_state["must_change_password"]:
+                    session["password_change_type"] = "admin"
+                    return redirect(url_for("change_password"))
 
             return redirect(url_for("admin"))
 
@@ -1228,6 +1266,121 @@ def login():
         "login.html",
         error="Please select an account type."
     )
+
+
+@app.route("/master-admin/vault")
+@admin_required
+def master_admin_vault():
+    if session.get("admin") != ADMIN_NAME:
+        return "Access denied.", 403
+
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, account_type, account_id, name, class_name, department,
+                   registered_at, active
+            FROM master_vault_accounts
+            ORDER BY registered_at DESC
+        """)
+        accounts = cur.fetchall()
+    finally:
+        conn.close()
+
+    temporary_password = session.pop("vault_temporary_password", None)
+    return render_template(
+        "master_admin_vault.html",
+        accounts=accounts,
+        temporary_password=temporary_password
+    )
+
+
+@app.route("/master-admin/vault/reset/<int:vault_id>", methods=["POST"])
+@admin_required
+def master_admin_reset_password(vault_id):
+    if session.get("admin") != ADMIN_NAME:
+        return "Access denied.", 403
+
+    temporary_password = secrets.token_urlsafe(9)
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT account_type, account_id, name
+            FROM master_vault_accounts
+            WHERE id = %s AND active = TRUE
+        """, (vault_id,))
+        account = cur.fetchone()
+        if not account:
+            flash("Vault account not found.")
+            return redirect(url_for("master_admin_vault"))
+
+        table = {"student": "students", "teacher": "teachers", "admin": "admins"}.get(account["account_type"])
+        if not table:
+            return "Invalid account type.", 400
+
+        cur.execute(
+            f"UPDATE {table} SET password = %s, must_change_password = TRUE WHERE id = %s",
+            (generate_password_hash(temporary_password), account["account_id"])
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            flash("The account no longer exists.")
+            return redirect(url_for("master_admin_vault"))
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    session["vault_temporary_password"] = temporary_password
+    flash(f"Temporary password created for {account['name']}. It is shown once below.")
+    return redirect(url_for("master_admin_vault"))
+
+
+@app.route("/change-password", methods=["GET", "POST"])
+def change_password():
+    account_type = session.get("password_change_type")
+    if account_type not in ("student", "teacher", "admin"):
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        current_password = request.form.get("temporary_password", "")
+        new_password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        if len(new_password) < 8:
+            flash("Your new password must be at least 8 characters.")
+            return render_template("change_password.html")
+        if new_password != confirm_password:
+            flash("The new passwords do not match.")
+            return render_template("change_password.html")
+
+        account_id = session.get({"student": "student_id", "teacher": "teacher_id", "admin": None}.get(account_type))
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            if account_type == "admin":
+                cur.execute("SELECT id, password FROM admins WHERE LOWER(TRIM(name)) = LOWER(TRIM(%s))", (session.get("admin"),))
+            else:
+                table = "students" if account_type == "student" else "teachers"
+                cur.execute(f"SELECT id, password FROM {table} WHERE id = %s", (account_id,))
+            row = cur.fetchone()
+            if not row or not check_password_hash(row["password"], current_password):
+                flash("Temporary password is incorrect.")
+                return render_template("change_password.html")
+            table = {"student": "students", "teacher": "teachers", "admin": "admins"}[account_type]
+            cur.execute(
+                f"UPDATE {table} SET password = %s, must_change_password = FALSE WHERE id = %s",
+                (generate_password_hash(new_password), row["id"])
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        session.pop("password_change_type", None)
+        flash("Your password has been changed successfully.")
+        return redirect(url_for({"student": "dashboard", "teacher": "teacher", "admin": "admin"}[account_type]))
+
+    return render_template("change_password.html")
 
 @app.route("/logout")
 def logout():
@@ -2607,9 +2760,15 @@ def register_admin():
                     """
                     INSERT INTO admins (name, password)
                     VALUES (%s, %s)
+                    RETURNING id
                     """,
                     (normalize_name(name), generate_password_hash(password))
                 )
+                new_account = cur.fetchone()
+                cur.execute("""
+                    INSERT INTO master_vault_accounts (account_type, account_id, name)
+                    VALUES ('admin', %s, %s)
+                """, (new_account["id"], normalize_name(name)))
 
         flash("Administrator added successfully.")
 
@@ -2705,6 +2864,7 @@ def register_student():
                 )
             VALUES
                 (%s, %s, %s, %s)
+            RETURNING id
             """,
             (
                 name,
@@ -2713,6 +2873,11 @@ def register_student():
                 hashed_password
             )
         )
+        new_account = cur.fetchone()
+        cur.execute("""
+            INSERT INTO master_vault_accounts (account_type, account_id, name, class_name, department)
+            VALUES ('student', %s, %s, %s, %s)
+        """, (new_account["id"], name, class_name, department))
 
         conn.commit()
 
@@ -3174,12 +3339,18 @@ def register_teacher():
                 )
             VALUES
                 (%s, %s)
+            RETURNING id
             """,
             (
                 name,
                 hashed_password
             )
         )
+        new_account = cur.fetchone()
+        cur.execute("""
+            INSERT INTO master_vault_accounts (account_type, account_id, name)
+            VALUES ('teacher', %s, %s)
+        """, (new_account["id"], name))
 
         conn.commit()
 
