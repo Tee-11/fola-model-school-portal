@@ -116,6 +116,18 @@
 document.addEventListener("DOMContentLoaded",function(){
  const box=document.getElementById("tutor-messages");
  if(box) box.scrollTop=box.scrollHeight;
+ const form=document.querySelector(".tutor-compose form");
+ if(form){
+  form.addEventListener("submit",function(){
+   const button=form.querySelector('button[type="submit"]');
+   if(button){
+    button.disabled=true;
+    button.textContent="Fola is thinking...";
+    button.style.opacity=".7";
+    button.style.cursor="wait";
+   }
+  });
+ }
 });
 </script>
 {% endblock %}
