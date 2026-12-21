@@ -32,6 +32,16 @@ from flask import (
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
+from webauthn import (
+    generate_registration_options, verify_registration_response,
+    generate_authentication_options, verify_authentication_response,
+    options_to_json, base64url_to_bytes
+)
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria, UserVerificationRequirement,
+    PublicKeyCredentialDescriptor
+)
+
 from supabase import create_client
 
 from openpyxl import load_workbook
@@ -223,6 +233,24 @@ def init_db():
                 action TEXT NOT NULL,
                 account_name TEXT,
                 account_type TEXT,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS master_vault_settings (
+                id SMALLINT PRIMARY KEY CHECK (id = 1),
+                pin_hash TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS master_vault_passkeys (
+                id SERIAL PRIMARY KEY,
+                credential_id TEXT NOT NULL UNIQUE,
+                public_key BYTEA NOT NULL,
+                sign_count BIGINT NOT NULL DEFAULT 0,
+                device_name TEXT NOT NULL DEFAULT 'Trusted device',
                 created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -1285,89 +1313,289 @@ def login():
     )
 
 
+VAULT_RP_ID = "fola-model-school-portal.onrender.com"
+VAULT_ORIGIN = "https://fola-model-school-portal.onrender.com"
+VAULT_UNLOCK_SECONDS = 600
+
+def master_vault_is_unlocked():
+    opened = session.get("vault_unlocked_at")
+    return bool(session.get("admin") == ADMIN_NAME and opened and time.time() - float(opened) <= VAULT_UNLOCK_SECONDS)
+
+def get_master_vault_settings():
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT pin_hash FROM master_vault_settings WHERE id = 1")
+        return cur.fetchone()
+    finally:
+        conn.close()
+
 @app.route("/master-admin/vault")
 @admin_required
 def master_admin_vault():
     if session.get("admin") != ADMIN_NAME:
         return "Access denied.", 403
-
+    if not get_master_vault_settings():
+        return redirect(url_for("master_vault_security"))
+    if not master_vault_is_unlocked():
+        return redirect(url_for("master_vault_unlock"))
     conn = get_db()
     try:
         cur = conn.cursor()
-        cur.execute("""
-            SELECT id, account_type, account_id, name, class_name, department,
-                   (registered_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS registered_at,
-                   active
-            FROM master_vault_accounts
-            ORDER BY registered_at DESC
-        """)
+        cur.execute("""SELECT id, account_type, account_id, name, class_name, department,
+            (registered_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS registered_at, active
+            FROM master_vault_accounts ORDER BY registered_at DESC""")
         accounts = cur.fetchall()
-
-        cur.execute("""
-            SELECT actor, action, account_name, account_type,
-                   (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS created_at
-            FROM master_vault_audit
-            ORDER BY created_at DESC
-            LIMIT 100
-        """)
+        cur.execute("""SELECT actor, action, account_name, account_type,
+            (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS created_at
+            FROM master_vault_audit ORDER BY created_at DESC LIMIT 100""")
         audit_logs = cur.fetchall()
     finally:
         conn.close()
-
     temporary_password = session.pop("vault_temporary_password", None)
-    return render_template(
-        "master_admin_vault.html",
-        accounts=accounts,
-        audit_logs=audit_logs,
-        temporary_password=temporary_password
-    )
+    return render_template("master_admin_vault.html", accounts=accounts, audit_logs=audit_logs, temporary_password=temporary_password)
 
+@app.route("/master-admin/vault/unlock", methods=["GET", "POST"])
+@admin_required
+def master_vault_unlock():
+    if session.get("admin") != ADMIN_NAME:
+        return "Access denied.", 403
+    if not get_master_vault_settings():
+        return redirect(url_for("master_vault_security"))
+    if request.method == "POST":
+        now = time.time()
+        if now < float(session.get("vault_pin_locked_until", 0)):
+            flash("Too many incorrect PIN attempts. Try again in five minutes.")
+            return render_template("master_vault_unlock.html")
+        settings = get_master_vault_settings()
+        if settings and check_password_hash(settings["pin_hash"], request.form.get("pin", "")):
+            session["vault_unlocked_at"] = now
+            session["vault_pin_failures"] = 0
+            session.pop("vault_pin_locked_until", None)
+            return redirect(url_for("master_admin_vault"))
+        failures = int(session.get("vault_pin_failures", 0)) + 1
+        session["vault_pin_failures"] = failures
+        if failures >= 5:
+            session["vault_pin_locked_until"] = now + 300
+            session["vault_pin_failures"] = 0
+        flash("Incorrect Vault PIN.")
+    return render_template("master_vault_unlock.html")
+
+@app.route("/master-admin/vault/lock", methods=["POST"])
+@admin_required
+def master_vault_lock():
+    if session.get("admin") != ADMIN_NAME:
+        return "Access denied.", 403
+    session.pop("vault_unlocked_at", None)
+    session.pop("vault_temporary_password", None)
+    return redirect(url_for("master_vault_unlock"))
+
+@app.route("/master-admin/vault/security", methods=["GET", "POST"])
+@admin_required
+def master_vault_security():
+    if session.get("admin") != ADMIN_NAME:
+        return "Access denied.", 403
+    settings = get_master_vault_settings()
+    if settings and not master_vault_is_unlocked():
+        return redirect(url_for("master_vault_unlock"))
+    if request.method == "POST":
+        if settings and not check_password_hash(settings["pin_hash"], request.form.get("current_pin", "")):
+            flash("Current Vault PIN is incorrect.")
+            return redirect(url_for("master_vault_security"))
+        pin = request.form.get("new_pin", "").strip()
+        if not pin.isdigit() or not 6 <= len(pin) <= 12:
+            flash("PIN must contain 6 to 12 digits.")
+            return redirect(url_for("master_vault_security"))
+        if pin != request.form.get("confirm_pin", "").strip():
+            flash("The PIN entries do not match.")
+            return redirect(url_for("master_vault_security"))
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute("""INSERT INTO master_vault_settings (id, pin_hash) VALUES (1, %s)
+                ON CONFLICT (id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash""", (generate_password_hash(pin),))
+            cur.execute("""INSERT INTO master_vault_audit (actor, action, account_name, account_type)
+                VALUES (%s, 'vault_pin_changed', 'Master Admin Vault', 'security')""", (session.get("admin"),))
+            conn.commit()
+        finally:
+            conn.close()
+        session["vault_unlocked_at"] = time.time()
+        flash("Vault PIN saved.")
+        return redirect(url_for("master_vault_security"))
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("""SELECT id, device_name,
+            (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Lagos') AS created_at
+            FROM master_vault_passkeys ORDER BY created_at DESC""")
+        passkeys = cur.fetchall()
+    finally:
+        conn.close()
+    return render_template("master_vault_security.html", has_pin=bool(settings), passkeys=passkeys)
+
+@app.route("/master-admin/vault/passkey/register/options", methods=["POST"])
+@admin_required
+def master_vault_passkey_register_options():
+    if session.get("admin") != ADMIN_NAME or not master_vault_is_unlocked():
+        return {"error": "Unlock the Vault first."}, 403
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT credential_id FROM master_vault_passkeys")
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+    options = generate_registration_options(
+        rp_id=VAULT_RP_ID, rp_name="Fola Model School Portal Vault",
+        user_id=b"fola-master-admin-vault", user_name="Master Admin",
+        user_display_name="Fola Master Admin",
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            user_verification=UserVerificationRequirement.REQUIRED
+        ),
+        exclude_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(row["credential_id"])) for row in rows]
+    )
+    session["vault_registration_challenge"] = options.challenge.hex()
+    return app.response_class(options_to_json(options), mimetype="application/json")
+
+@app.route("/master-admin/vault/passkey/register/verify", methods=["POST"])
+@admin_required
+def master_vault_passkey_register_verify():
+    if session.get("admin") != ADMIN_NAME or not master_vault_is_unlocked():
+        return {"error": "Unlock the Vault first."}, 403
+    credential = request.get_json(silent=True) or {}
+    challenge = session.pop("vault_registration_challenge", None)
+    if not challenge:
+        return {"error": "Registration expired. Try again."}, 400
+    try:
+        verified = verify_registration_response(
+            credential=credential, expected_challenge=bytes.fromhex(challenge),
+            expected_rp_id=VAULT_RP_ID, expected_origin=VAULT_ORIGIN,
+            require_user_verification=True
+        )
+        from webauthn.helpers import bytes_to_base64url
+        device_name = (request.args.get("device_name") or "Trusted device")[:80]
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute("""INSERT INTO master_vault_passkeys
+                (credential_id, public_key, sign_count, device_name)
+                VALUES (%s, %s, %s, %s) ON CONFLICT (credential_id) DO NOTHING""",
+                (bytes_to_base64url(verified.credential_id), verified.credential_public_key, verified.sign_count, device_name))
+            cur.execute("""INSERT INTO master_vault_audit (actor, action, account_name, account_type)
+                VALUES (%s, 'passkey_registered', %s, 'security')""", (session.get("admin"), device_name))
+            conn.commit()
+        finally:
+            conn.close()
+        return {"verified": True}
+    except Exception:
+        app.logger.exception("Vault passkey registration failed")
+        return {"error": "Could not register this device. Check browser passkey support."}, 400
+
+@app.route("/master-admin/vault/passkey/auth/options", methods=["POST"])
+@admin_required
+def master_vault_passkey_auth_options():
+    if session.get("admin") != ADMIN_NAME:
+        return {"error": "Access denied."}, 403
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT credential_id FROM master_vault_passkeys")
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return {"error": "No passkey registered yet. Use the Vault PIN."}, 400
+    options = generate_authentication_options(
+        rp_id=VAULT_RP_ID,
+        allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(row["credential_id"])) for row in rows],
+        user_verification=UserVerificationRequirement.REQUIRED
+    )
+    session["vault_auth_challenge"] = options.challenge.hex()
+    return app.response_class(options_to_json(options), mimetype="application/json")
+
+@app.route("/master-admin/vault/passkey/auth/verify", methods=["POST"])
+@admin_required
+def master_vault_passkey_auth_verify():
+    if session.get("admin") != ADMIN_NAME:
+        return {"error": "Access denied."}, 403
+    credential = request.get_json(silent=True) or {}
+    challenge = session.pop("vault_auth_challenge", None)
+    if not challenge:
+        return {"error": "Authentication expired. Try again."}, 400
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id, public_key, sign_count, device_name FROM master_vault_passkeys WHERE credential_id = %s", (credential.get("id", ""),))
+        saved = cur.fetchone()
+        if not saved:
+            return {"error": "This device is not registered."}, 403
+        verified = verify_authentication_response(
+            credential=credential, expected_challenge=bytes.fromhex(challenge),
+            expected_rp_id=VAULT_RP_ID, expected_origin=VAULT_ORIGIN,
+            credential_public_key=bytes(saved["public_key"]),
+            credential_current_sign_count=int(saved["sign_count"]),
+            require_user_verification=True
+        )
+        cur.execute("UPDATE master_vault_passkeys SET sign_count = %s WHERE id = %s", (verified.new_sign_count, saved["id"]))
+        cur.execute("""INSERT INTO master_vault_audit (actor, action, account_name, account_type)
+            VALUES (%s, 'passkey_vault_unlock', %s, 'security')""", (session.get("admin"), saved["device_name"]))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Vault passkey authentication failed")
+        return {"error": "Passkey verification failed."}, 400
+    finally:
+        conn.close()
+    session["vault_unlocked_at"] = time.time()
+    return {"verified": True, "redirect": url_for("master_admin_vault")}
+
+@app.route("/master-admin/vault/passkey/<int:passkey_id>/remove", methods=["POST"])
+@admin_required
+def master_vault_remove_passkey(passkey_id):
+    if session.get("admin") != ADMIN_NAME or not master_vault_is_unlocked():
+        return "Unlock the Vault first.", 403
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM master_vault_passkeys WHERE id = %s", (passkey_id,))
+        cur.execute("""INSERT INTO master_vault_audit (actor, action, account_name, account_type)
+            VALUES (%s, 'passkey_removed', %s, 'security')""", (session.get("admin"), "Passkey " + str(passkey_id)))
+        conn.commit()
+    finally:
+        conn.close()
+    flash("Trusted device removed.")
+    return redirect(url_for("master_vault_security"))
 
 @app.route("/master-admin/vault/reset/<int:vault_id>", methods=["POST"])
 @admin_required
 def master_admin_reset_password(vault_id):
-    if session.get("admin") != ADMIN_NAME:
-        return "Access denied.", 403
-
+    if session.get("admin") != ADMIN_NAME or not master_vault_is_unlocked():
+        return "Unlock the Master Admin Vault first.", 403
     temporary_password = secrets.token_urlsafe(9)
     conn = get_db()
     try:
         cur = conn.cursor()
-        cur.execute("""
-            SELECT account_type, account_id, name
-            FROM master_vault_accounts
-            WHERE id = %s AND active = TRUE
-        """, (vault_id,))
+        cur.execute("SELECT account_type, account_id, name FROM master_vault_accounts WHERE id = %s AND active = TRUE", (vault_id,))
         account = cur.fetchone()
         if not account:
-            flash("Vault account not found.")
+            flash("Vault account not found or inactive.")
             return redirect(url_for("master_admin_vault"))
-
         table = {"student": "students", "teacher": "teachers", "admin": "admins"}.get(account["account_type"])
         if not table:
             return "Invalid account type.", 400
-
-        cur.execute(
-            f"UPDATE {table} SET password = %s, must_change_password = TRUE WHERE id = %s",
-            (generate_password_hash(temporary_password), account["account_id"])
-        )
+        cur.execute(f"UPDATE {table} SET password = %s, must_change_password = TRUE WHERE id = %s", (generate_password_hash(temporary_password), account["account_id"]))
         if cur.rowcount != 1:
             conn.rollback()
             flash("The account no longer exists.")
             return redirect(url_for("master_admin_vault"))
-
-        cur.execute("""
-            INSERT INTO master_vault_audit (actor, action, account_name, account_type)
-            VALUES (%s, 'password_reset', %s, %s)
-        """, (session.get("admin"), account["name"], account["account_type"]))
+        cur.execute("""INSERT INTO master_vault_audit (actor, action, account_name, account_type)
+            VALUES (%s, 'password_reset', %s, %s)""", (session.get("admin"), account["name"], account["account_type"]))
         conn.commit()
     finally:
         conn.close()
-
     session["vault_temporary_password"] = temporary_password
-    flash(f"Temporary password created for {account['name']}. It is shown once below.")
+    flash("Temporary password created for " + account["name"] + ". It is shown once below.")
     return redirect(url_for("master_admin_vault"))
-
 
 @app.route("/change-password", methods=["GET", "POST"])
 def change_password():
