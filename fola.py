@@ -413,6 +413,8 @@ def admin_required(view):
         if not session.get("admin"):
             flash("Administrator login required.")
             return redirect(url_for("login"))
+        if session.get("password_change_type"):
+            return redirect(url_for("change_password"))
 
         return view(*args, **kwargs)
 
@@ -425,6 +427,8 @@ def student_required(view):
         if not session.get("student_id"):
             flash("Student login required.")
             return redirect(url_for("login"))
+        if session.get("password_change_type"):
+            return redirect(url_for("change_password"))
 
         return view(*args, **kwargs)
 
@@ -437,6 +441,8 @@ def teacher_required(view):
         if not session.get("teacher_id"):
             flash("Teacher login required.")
             return redirect(url_for("login"))
+        if session.get("password_change_type"):
+            return redirect(url_for("change_password"))
 
         return view(*args, **kwargs)
 
